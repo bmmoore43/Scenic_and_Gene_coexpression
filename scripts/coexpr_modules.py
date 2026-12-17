@@ -45,7 +45,7 @@ import pandas as pd
 from scipy.stats import hypergeom
 
 CLUSTERONE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "mr2mods", "cluster_one-1.0.jar")
-TF_FILE = "/w5home/bmoore/SCENICprotocol/example/allTFs_hg38.txt"
+TF_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "resources", "allTFs_hg38.txt")
 MIN_WEIGHT = 0.01
 CHRY_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "resources",
                          "chrY_genes_GRCh38_ens108.txt")

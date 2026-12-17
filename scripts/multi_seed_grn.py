@@ -33,11 +33,12 @@ from dask.distributed import Client, LocalCluster  # noqa: E402
 from pyscenic.prune import df2regulons, prune2df  # noqa: E402
 from pyscenic.utils import modules_from_adjacencies  # noqa: E402
 
-TF_FILE = "/w5home/bmoore/SCENICprotocol/example/allTFs_hg38.txt"
-DB = ("/w5home/bmoore/SCENICprotocol/databases/chipseq/encode_20190621__ChIP_seq_transcription_factor."
-      "hg38__refseq-r80__10kb_up_and_down_tss.max.genes_vs_tracks.rankings.feather")
-TRACKS = ("/w5home/bmoore/SCENICprotocol/databases/track2tf/encode_project_20190621__ChIP-seq_transcription_"
-          "factor.homo_sapiens.hg38.bigwig_signal_pvalue.track_to_tf_in_motif_to_tf_format.tsv")
+REPO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+TF_FILE = os.path.join(REPO, "resources", "allTFs_hg38.txt")
+DB = os.path.join(REPO, "databases", "chipseq", "encode_20190621__ChIP_seq_transcription_factor."
+                  "hg38__refseq-r80__10kb_up_and_down_tss.max.genes_vs_tracks.rankings.feather")
+TRACKS = os.path.join(REPO, "databases", "track2tf", "encode_project_20190621__ChIP-seq_transcription_"
+                      "factor.homo_sapiens.hg38.bigwig_signal_pvalue.track_to_tf_in_motif_to_tf_format.tsv")
 
 
 def load_expression(wdir, cond, gene_names):

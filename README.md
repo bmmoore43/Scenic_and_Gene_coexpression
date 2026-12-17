@@ -36,7 +36,14 @@ R/
 mr2mods/                            original mutual-rank -> ClusterONE workflow (see below), incl.
                                     cluster_one-1.0.jar
 envs/                               conda environment specs (pyscenic, coexpr, ggnet)
-resources/chrY_genes_GRCh38_ens108.txt   chrY gene names (Ensembl 108), excluded from MR modules
+resources/
+  allTFs_hg38.txt, allTFs_mm.txt, allTFs_dmel.txt   TF lists used by GRNBoost2 (Aerts lab)
+  motifs.tbl                        motif -> TF annotations (for motif-based pruning)
+  chrY_genes_GRCh38_ens108.txt      chrY gene names (Ensembl 108), excluded from MR modules
+databases/
+  download_databases.sh             fetch the cisTarget .feather ranking databases (checksum-verified)
+  chipseq/, cistarget/              .feather databases go here (git-ignored, 160-343 MB each)
+  track2tf/                         ChIP-seq track -> TF annotation table
 ```
 
 ## Workflow
@@ -62,17 +69,17 @@ ClusterONE), `ggnet` (R plotting). Create with `conda env create -f envs/<name>.
 
 ## Inputs not in this repo
 
+- The cisTarget ranking databases: run `bash databases/download_databases.sh` (ChIP-seq databases,
+  ~320 MB, what the notebook uses) or `--all` (adds the motif databases, ~1.5 GB in total). They
+  are too large for GitHub, so they are git-ignored; the script checks each file against the
+  Aerts lab's published SHA-1.
 - The AnnData object (`adata_webportal.h5ad`): log-normalised `X`, raw `layers["counts"]`,
   `obsm["X_scvi"]`, and obs columns `Patient_status`, `lesional_vs_nonlesional`, `GSE`,
   `celltype_skinspecific_nomenclature`. Sample IDs are parsed from cell names
   (`<barcode>_<sample>`); check `samples_by_study.csv` from step 3 if your naming differs.
-- pySCENIC resources from https://resources.aertslab.org/cistarget/ : the hg38 TF list
-  (`allTFs_hg38.txt`), the ENCODE ChIP-seq ranking database
-  (`encode_20190621__ChIP_seq_transcription_factor.hg38__refseq-r80__10kb_up_and_down_tss.max.genes_vs_tracks.rankings.feather`)
-  and its track-to-TF annotation table.
-
-Default paths (`--wdir`, the TF list, databases) point to the Stewart Lab file system; change them
-with the command-line options or the constants at the top of each script.
+The TF lists, motif table and track annotations are in the repo, and scripts find them relative
+to their own location. The data directory (`--wdir`, and `wdir` in the notebook and R scripts)
+defaults to the Stewart Lab file system; change it for other data.
 
 ## Method notes
 

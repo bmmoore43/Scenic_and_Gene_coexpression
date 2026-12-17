@@ -3,7 +3,7 @@
 *.loom
 *.npy
 *.pkl
-*.feather
+databases/**/*.feather
 *.matrix
 *.abc
 *.pdf

@@ -17,7 +17,8 @@ suppressMessages({
 })
 
 wdir    <- "/w5home/bmoore/sequencing/MSpurgeon/skin_disease_atlas"
-tf_file <- "/w5home/bmoore/SCENICprotocol/example/allTFs_hg38.txt" # same list GRNBoost2 used
+script_dir <- dirname(normalizePath(sub("^--file=", "", grep("^--file=", commandArgs(), value = TRUE)[1])))
+tf_file <- file.path(script_dir, "..", "resources", "allTFs_hg38.txt") # same list GRNBoost2 used
 args    <- commandArgs(trailingOnly = TRUE)
 top_n   <- if (length(args) >= 1) as.integer(args[1]) else 40     # 0 = all targets
 only_tf <- if (length(args) >= 2) args[-1] else NULL
