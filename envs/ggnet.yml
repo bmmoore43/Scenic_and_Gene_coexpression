@@ -1,0 +1,13 @@
+name: ggnet
+channels:
+  - defaults
+  - conda-forge
+  - bioconda
+dependencies:
+  - r-base
+  - r-dplyr
+  - r-ggally
+  - r-ggplot2
+  - r-network
+  - r-readr
+  - r-sna

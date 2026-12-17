@@ -1,0 +1,13 @@
+name: coexpr
+channels:
+  - defaults
+  - conda-forge
+  - bioconda
+dependencies:
+  - numpy
+  - openjdk
+  - python=3.10
+  - pandas
+  - scipy
+  - r-base
+  - r-ggplot2

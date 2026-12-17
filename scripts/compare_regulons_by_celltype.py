@@ -1,0 +1,293 @@
+#!/usr/bin/env python
+"""
+Compare SCENIC regulon activity between healthy and lesional disease skin, per cell type.
+
+Follows skin_disease_atlas_scenic.ipynb, which built one regulon set per condition.
+The AUCell files from that notebook score each condition with its own regulons, so a
+regulon such as STAT1(+) has different target genes in each file and the two cannot be
+compared directly. This script:
+
+  1. Rescores every healthy and lesional cell with ONE common regulon set: the union of the
+     healthy and disease regulons, each tagged with the network it came from
+     ("STAT1(+)|healthy", "STAT1(+)|disease"). It uses the same genes, AUCell settings and
+     seed as the notebook. The result is cached, so later runs skip this step.
+  2. Differential activity: averages AUC per (sample, cell type) (pseudobulk), then runs a
+     Mann-Whitney U test of healthy vs disease samples for each regulon x cell type, with
+     BH FDR. Cells from one sample are not independent, so tests between samples avoid the
+     inflated p-values that tests between cells give.
+  3. RSS (regulon specificity score, Suo et al. 2018) per cell type, computed separately in
+     each condition on a subsample balanced by cell type, and the change (disease - healthy).
+
+Run in the pyscenic conda env:
+    conda activate pyscenic
+    python compare_regulons_by_celltype.py                         # all lesional diseases
+    python compare_regulons_by_celltype.py --disease Psoriasis     # one disease vs healthy
+    python compare_regulons_by_celltype.py --within-study          # only studies with both conditions
+
+Sample IDs: obs has no donor/sample column, so the sample is taken from the cell name
+(barcode removed, e.g. "ACGT..._GSM7157930" -> "GSM7157930") and prefixed with GSE.
+Check samples_by_study.csv in the output to confirm this parsing looks right.
+"""
+import argparse
+import os
+import pickle
+import re
+import time
+import warnings
+
+import anndata as ad
+import matplotlib
+import numpy as np
+import pandas as pd
+from scipy.spatial.distance import jensenshannon
+from scipy.stats import mannwhitneyu
+from statsmodels.stats.multitest import multipletests
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
+import seaborn as sns  # noqa: E402
+from matplotlib.backends.backend_pdf import PdfPages  # noqa: E402
+
+warnings.filterwarnings("ignore", category=UserWarning, module="ctxcore")
+from pyscenic.aucell import aucell  # noqa: E402
+
+CELLTYPE_COL = "celltype_skinspecific_nomenclature"
+SOURCES = ["healthy", "disease"]  # networks built in the notebook
+SEED = 777
+
+
+def parse_args():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--wdir", default="/w5home/bmoore/sequencing/MSpurgeon")
+    p.add_argument("--adata", default="adata_webportal.h5ad", help="relative to --wdir")
+    p.add_argument("--outdir", default=None, help="default: <wdir>/regulon_celltype_compare_<timestamp>")
+    p.add_argument("--disease", nargs="+", default=None,
+                   help="Patient_status value(s) to use as disease (default: all lesional disease)")
+    p.add_argument("--within-study", action="store_true",
+                   help="keep only GSE studies that have both healthy and disease samples")
+    p.add_argument("--min-cells", type=int, default=20,
+                   help="minimum cells for a (sample, cell type) pseudobulk to count")
+    p.add_argument("--min-samples", type=int, default=3,
+                   help="minimum samples per condition to test a cell type")
+    p.add_argument("--rss-cells-per-type", type=int, default=2000,
+                   help="cells per cell type per condition for RSS (0 = all cells)")
+    p.add_argument("--fdr", type=float, default=0.05)
+    p.add_argument("--num-workers", type=int, default=20)
+    p.add_argument("--chunk", type=int, default=25000)
+    return p.parse_args()
+
+
+# ----------------------------------------------------------------------------- scoring
+def load_common_regulons(wdir):
+    regs = []
+    for src in SOURCES:
+        with open(os.path.join(wdir, f"{src}_regulons_tracks.pkl"), "rb") as f:
+            regs += [r.rename(f"{r.name}|{src}") for r in pickle.load(f)]
+    return regs
+
+
+def score_common_regulons(adata, keep, gene_names, regs, chunk, num_workers):
+    """AUCell on all kept cells, reading the backed matrix in contiguous row blocks."""
+    gene_idx = adata.var_names.get_indexer(gene_names)
+    assert (gene_idx >= 0).all(), "grn_genes.txt has genes missing from the AnnData"
+    parts = []
+    n = adata.n_obs
+    for start in range(0, n, chunk):
+        stop = min(start + chunk, n)
+        sel = np.flatnonzero(keep[start:stop])
+        if len(sel) == 0:
+            continue
+        X = adata.X[start:stop][sel][:, gene_idx]
+        df = pd.DataFrame(X.toarray().astype(np.float32),
+                          index=adata.obs_names[start:stop][sel], columns=gene_names)
+        parts.append(aucell(df, regs, seed=SEED, num_workers=num_workers))
+        print(f"  AUCell: {stop}/{n} rows read", flush=True)
+    return pd.concat(parts)
+
+
+# ----------------------------------------------------------------------------- metadata
+BARCODE = re.compile(r"(^|_)[ACGTN]{12,16}(?=_|$)")
+
+
+def sample_from_cell(name):
+    s = BARCODE.sub("", name, count=1).strip("_")
+    return re.sub(r"_\d+$", "", s)  # drop make_unique-style "_1" suffixes
+
+
+def cell_metadata(obs, cells):
+    meta = obs.loc[cells, ["GSE", "Patient_status", "lesional_vs_nonlesional", CELLTYPE_COL]].copy()
+    unlabeled = meta[CELLTYPE_COL].isna()
+    if unlabeled.any():  # also left out of the notebook's per-cell-type GRN subsample
+        print(f"Dropping {unlabeled.sum()} cells with no {CELLTYPE_COL}")
+        meta = meta[~unlabeled]
+    meta["condition"] = np.where(meta["Patient_status"] == "Healthy", "healthy", "disease")
+    meta["sample"] = meta["GSE"].astype(str) + ":" + [sample_from_cell(c) for c in meta.index]
+    meta["celltype"] = meta[CELLTYPE_COL].astype(str)
+    return meta[["condition", "sample", "GSE", "Patient_status", "celltype"]]
+
+
+# ----------------------------------------------------------------------------- analysis
+def differential_activity(auc, meta, min_cells, min_samples):
+    df = auc.join(meta[["condition", "sample", "celltype"]])
+    g = df.groupby(["condition", "sample", "celltype"], observed=True)
+    pb = g[auc.columns.tolist()].mean()
+    pb["n_cells"] = g.size()
+    pb = pb[pb["n_cells"] >= min_cells].reset_index()
+
+    rows = []
+    for ct, d in pb.groupby("celltype"):
+        h, dz = d[d.condition == "healthy"], d[d.condition == "disease"]
+        if len(h) < min_samples or len(dz) < min_samples:
+            print(f"  skip {ct}: {len(h)} healthy / {len(dz)} disease samples with >= {min_cells} cells")
+            continue
+        for reg in auc.columns:
+            p = mannwhitneyu(dz[reg], h[reg], alternative="two-sided").pvalue
+            mh, md = h[reg].mean(), dz[reg].mean()
+            rows.append(dict(celltype=ct, regulon=reg, network=reg.split("|")[1],
+                             tf=reg.split("|")[0], n_healthy=len(h), n_disease=len(dz),
+                             mean_auc_healthy=mh, mean_auc_disease=md, delta_auc=md - mh,
+                             log2fc=np.log2((md + 1e-4) / (mh + 1e-4)), pval=p))
+    res = pd.DataFrame(rows)
+    res["fdr"] = multipletests(res["pval"], method="fdr_bh")[1]
+    return pb, res.sort_values("pval")
+
+
+def rss_by_celltype(auc, labels):
+    """1 - Jensen-Shannon distance between each regulon's AUC distribution and each cell type."""
+    P = auc.to_numpy(np.float64)
+    P = P / P.sum(axis=0, keepdims=True)
+    out = {}
+    for ct in sorted(labels.unique()):
+        q = (labels.to_numpy() == ct).astype(np.float64)
+        q /= q.sum()
+        out[ct] = 1.0 - jensenshannon(P, q[:, None], axis=0)
+    return pd.DataFrame(out, index=auc.columns).T  # cell type x regulon
+
+
+def balanced_subsample(meta, n, seed):
+    if n <= 0:
+        return meta.index
+    return (meta.groupby("celltype", group_keys=False)
+                .apply(lambda d: d.sample(min(len(d), n), random_state=seed)).index)
+
+
+# ----------------------------------------------------------------------------- plots
+def plot_delta_heatmap(res, fdr, pdf):
+    delta = res.pivot(index="regulon", columns="celltype", values="delta_auc")
+    sig = res.pivot(index="regulon", columns="celltype", values="fdr").reindex_like(delta)
+    order = delta.abs().max(axis=1).sort_values(ascending=False).index
+    delta, sig = delta.loc[order], sig.loc[order]
+    annot = np.where(sig < fdr, "*", "")
+    lim = np.nanmax(np.abs(delta.values))
+    fig, ax = plt.subplots(figsize=(1 + 0.6 * delta.shape[1], 2 + 0.22 * delta.shape[0]))
+    sns.heatmap(delta, cmap="RdBu_r", center=0, vmin=-lim, vmax=lim, annot=annot, fmt="",
+                cbar_kws={"label": "mean AUC, disease - healthy (sample level)"}, ax=ax)
+    ax.set_title(f"Regulon activity change per cell type (* FDR < {fdr})")
+    ax.set_xlabel(""); ax.set_ylabel("")
+    fig.tight_layout(); pdf.savefig(fig); plt.close(fig)
+
+
+def plot_rss(rss, title, pdf, center=None):
+    rss = rss.T  # regulon x cell type
+    fig, ax = plt.subplots(figsize=(1 + 0.6 * rss.shape[1], 2 + 0.22 * rss.shape[0]))
+    kw = dict(cmap="RdBu_r", center=0) if center is not None else dict(cmap="viridis")
+    sns.heatmap(rss, ax=ax, **kw)
+    ax.set_title(title); ax.set_xlabel(""); ax.set_ylabel("")
+    fig.tight_layout(); pdf.savefig(fig); plt.close(fig)
+
+
+def plot_top_hits(pb, res, pdf, n=12):
+    top = res.head(n)
+    ncol = 4
+    nrow = int(np.ceil(len(top) / ncol))
+    fig, axes = plt.subplots(nrow, ncol, figsize=(4 * ncol, 3.5 * nrow), squeeze=False)
+    for ax, (_, r) in zip(axes.flat, top.iterrows()):
+        d = pb[pb.celltype == r.celltype]
+        sns.boxplot(data=d, x="condition", y=r.regulon, order=SOURCES, ax=ax,
+                    showfliers=False, color="lightgrey")
+        sns.stripplot(data=d, x="condition", y=r.regulon, order=SOURCES, ax=ax, size=3)
+        ax.set_title(f"{r.regulon}\n{r.celltype}\nFDR={r.fdr:.2g}", fontsize=8)
+        ax.set_xlabel(""); ax.set_ylabel("mean AUC per sample")
+    for ax in axes.flat[len(top):]:
+        ax.axis("off")
+    fig.tight_layout(); pdf.savefig(fig); plt.close(fig)
+
+
+# ----------------------------------------------------------------------------- main
+def main():
+    a = parse_args()
+    outdir = a.outdir or os.path.join(a.wdir, f"regulon_celltype_compare_{time.strftime('%Y%m%d_%H%M%S')}")
+    os.makedirs(outdir, exist_ok=True)
+
+    print("Reading AnnData (backed) ...", flush=True)
+    adata = ad.read_h5ad(os.path.join(a.wdir, a.adata), backed="r")
+    obs = adata.obs
+    status, lesion = obs["Patient_status"], obs["lesional_vs_nonlesional"]
+    # same cell definitions as the notebook; the AUC cache always covers all of these
+    keep = ((status == "Healthy") | ((status != "Healthy") & (lesion == "Lesional"))).to_numpy()
+
+    auc_cache = os.path.join(a.wdir, "common_aucell_tracks.csv")
+    if os.path.exists(auc_cache):
+        print(f"Using cached AUC: {auc_cache}")
+        auc = pd.read_csv(auc_cache, index_col=0)
+    else:
+        regs = load_common_regulons(a.wdir)
+        gene_names = pd.read_csv(os.path.join(a.wdir, "grn_genes.txt"), header=None)[0].tolist()
+        print(f"Scoring {keep.sum()} cells with {len(regs)} regulons ...", flush=True)
+        auc = score_common_regulons(adata, keep, gene_names, regs, a.chunk, a.num_workers)
+        auc.to_csv(auc_cache)
+        print(f"Saved {auc_cache}")
+
+    meta = cell_metadata(obs, auc.index)
+    if a.disease:
+        bad = set(a.disease) - set(meta["Patient_status"])
+        assert not bad, f"unknown --disease value(s): {bad}"
+        meta = meta[(meta.condition == "healthy") | meta["Patient_status"].isin(a.disease)]
+    if a.within_study:
+        both = meta.groupby("GSE", observed=True)["condition"].nunique()
+        meta = meta[meta["GSE"].isin(both[both == 2].index)]
+    auc = auc.loc[meta.index]
+
+    # what went in
+    meta.groupby(["GSE", "condition"], observed=True)["sample"].nunique().unstack(fill_value=0) \
+        .to_csv(os.path.join(outdir, "samples_by_study.csv"))
+    meta.groupby(["celltype", "condition"])["sample"].agg(["size", "nunique"]).unstack(fill_value=0) \
+        .rename(columns={"size": "n_cells", "nunique": "n_samples"}) \
+        .to_csv(os.path.join(outdir, "cells_and_samples_by_celltype.csv"))
+    print(meta.groupby("condition")["sample"].agg(["size", "nunique"]).rename(
+        columns={"size": "cells", "nunique": "samples"}))
+
+    # cell-level means, for reference
+    auc.join(meta[["condition", "celltype"]]).groupby(["celltype", "condition"]).mean() \
+        .to_csv(os.path.join(outdir, "celltype_mean_auc_cell_level.csv"))
+
+    print("Differential activity (pseudobulk) ...", flush=True)
+    pb, res = differential_activity(auc, meta, a.min_cells, a.min_samples)
+    pb.to_csv(os.path.join(outdir, "pseudobulk_auc.csv"), index=False)
+    res.to_csv(os.path.join(outdir, "differential_regulon_activity.csv"), index=False)
+    print(f"  {(res.fdr < a.fdr).sum()} / {len(res)} regulon x cell type tests at FDR < {a.fdr}")
+
+    print("RSS ...", flush=True)
+    rss = {}
+    for cond in SOURCES:
+        m = meta[meta.condition == cond]
+        cells = balanced_subsample(m, a.rss_cells_per_type, SEED)
+        rss[cond] = rss_by_celltype(auc.loc[cells], m.loc[cells, "celltype"])
+        rss[cond].to_csv(os.path.join(outdir, f"rss_{cond}.csv"))
+    rss_delta = rss["disease"].sub(rss["healthy"])  # only cell types present in both
+    rss_delta.to_csv(os.path.join(outdir, "rss_delta_disease_minus_healthy.csv"))
+
+    with PdfPages(os.path.join(outdir, "regulon_celltype_compare.pdf")) as pdf:
+        plot_delta_heatmap(res, a.fdr, pdf)
+        plot_top_hits(pb, res, pdf)
+        plot_rss(rss["healthy"], "RSS, healthy", pdf)
+        plot_rss(rss["disease"], "RSS, disease", pdf)
+        plot_rss(rss_delta.dropna(how="all"), "RSS change, disease - healthy", pdf, center=0)
+
+    with open(os.path.join(outdir, "run_args.txt"), "w") as f:
+        f.write("\n".join(f"{k}={v}" for k, v in vars(a).items()) + "\n")
+    print(f"Done: {outdir}")
+
+
+if __name__ == "__main__":
+    main()

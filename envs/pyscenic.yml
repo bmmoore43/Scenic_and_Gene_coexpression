@@ -1,0 +1,30 @@
+name: pyscenic
+channels:
+  - defaults
+  - conda-forge
+  - bioconda
+dependencies:
+  - python=3.10
+  - conda-forge::glob2
+  - conda-forge::multicore-tsne
+  - conda-forge::pypickle
+  - ca-certificates
+  - openssl
+  - pip
+  - pip:
+      - pyscenic==0.12.1
+      - arboreto==0.1.6
+      - ctxcore==0.2.0
+      - dask==2023.3.2
+      - distributed==2023.3.2
+      - numpy==1.23.5
+      - pandas==1.5.3
+      - scipy==1.15.3
+      - anndata==0.11.4
+      - scanpy==1.10.4
+      - h5py==3.16.0
+      - loompy==3.0.8
+      - scikit-learn==1.7.2
+      - statsmodels==0.15.0
+      - matplotlib==3.10.9
+      - seaborn==0.13.2
