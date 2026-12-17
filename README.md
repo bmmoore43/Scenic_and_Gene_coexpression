@@ -103,7 +103,7 @@ defaults to the Stewart Lab file system; change it for other data.
 ## Credits
 
 - `mr2mods/` is the mutual-ranks-to-modules workflow by Jen Wisecaver
-  (Wisecaver et al. 2017, *Plant Cell*), from https://github.com/bmmoore43/Gene_coexpression_MR;
+  (Wisecaver et al. 2017, *Plant Cell*), from [[https://github.itap.purdue.edu/jwisecav/mr2mods](https://github.itap.purdue.edu/jwisecav/mr2mods)];
   its original README is in `mr2mods/README_mr2mods.md`.
 - ClusterONE: Nepusz, Yu & Paccanaro 2012, *Nature Methods*
   (https://paccanarolab.org/cluster-one/). The bundled jar is distributed under its own licence (GPL).
