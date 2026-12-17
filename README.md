@@ -36,6 +36,7 @@ R/
 mr2mods/                            original mutual-rank -> ClusterONE workflow (see below), incl.
                                     cluster_one-1.0.jar
 envs/                               conda environment specs (pyscenic, coexpr, ggnet)
+resources/chrY_genes_GRCh38_ens108.txt   chrY gene names (Ensembl 108), excluded from MR modules
 ```
 
 ## Workflow
@@ -54,7 +55,8 @@ ClusterONE), `ggnet` (R plotting). Create with `conda env create -f envs/<name>.
    `python scripts/multi_seed_grn.py --condition healthy --seeds 101 102 103 104 105 --workers 20`
 5. **Co-expression modules**:
    `python scripts/build_metacells.py` (`pyscenic`), then
-   `python scripts/coexpr_modules.py mr` and `python scripts/coexpr_modules.py grn` (`coexpr`)
+   `python scripts/coexpr_modules.py mr --center study|sample|none` and
+   `python scripts/coexpr_modules.py grn` (`coexpr`)
 6. **Plots** (`ggnet`): `Rscript R/plot_regulon_ggnet.R`,
    `Rscript R/plot_regulons_individual.R [top_n] [TF ...]`
 
@@ -82,6 +84,12 @@ with the command-line options or the constants at the top of each script.
   edge weight = exp(-(MR − 1)/decay), edges below 0.01 dropped (decays 5 and 25 by default).
   `coexpr_modules.py` computes this with matrix operations; the original per-pair scripts in
   `mr2mods/` are kept for small datasets and reference.
+- **Excluded genes and centring (MR).** chrY (donor sex), mitochondrial and cytosolic ribosomal
+  genes are dropped before correlating. Without centring, the strongest modules reflect donor and
+  study differences. `--center study` subtracts each gene's mean within each study (removes batch,
+  keeps differences between donors); `--center sample` subtracts it within each sample (keeps only
+  variation within a donor, e.g. between cell types and states). Modules found with both are the
+  most robust.
 - **Metacells** reduce single-cell dropout noise before correlation: ~30 cells each, never
   crossing sample or cell-type boundaries.
 

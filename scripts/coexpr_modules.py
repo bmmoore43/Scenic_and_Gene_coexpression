@@ -14,10 +14,14 @@ Two edge sources (one network per condition):
        TF's targets x rank of TF among the target's regulators), which puts TFs with very
        different importance scales on one footing.
 
+  mr options: chrY, mitochondrial (MT-) and cytosolic ribosomal (RPL/RPS) genes are always
+       dropped; --center study|sample subtracts each gene's mean within each study (GSE) or
+       sample, so only variation within that group drives the correlations.
+
 Both: weight = exp(-(MR - 1) / decay), edges with weight < 0.01 dropped
 (same as create_network_and_modules.py), ClusterONE with default settings.
 
-Output in <wdir>/coexpression/<source>/, per condition and decay:
+Output in <wdir>/coexpression/<source>[_center-<mode>]/, per condition and decay:
     <cond>_<source>_d<decay>.abc                     edge list given to ClusterONE
     <cond>_<source>_d<decay>.modules.csv             raw ClusterONE output
     <cond>_<source>_d<decay>.modules.txt             mr2mods format: module, quality, p, genes
@@ -26,7 +30,8 @@ Output in <wdir>/coexpression/<source>/, per condition and decay:
 Module names follow mr2mods: <H|D>_N<decay>M<number>.
 
 Run in the coexpr env (needs java for ClusterONE):
-    python coexpr_modules.py mr
+    python coexpr_modules.py mr --center study
+    python coexpr_modules.py mr --center sample
     python coexpr_modules.py grn
 """
 import argparse
@@ -42,15 +47,45 @@ from scipy.stats import hypergeom
 CLUSTERONE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "mr2mods", "cluster_one-1.0.jar")
 TF_FILE = "/w5home/bmoore/SCENICprotocol/example/allTFs_hg38.txt"
 MIN_WEIGHT = 0.01
+CHRY_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "resources",
+                         "chrY_genes_GRCh38_ens108.txt")
+RIBO_REGEX = r"RP[LS]\d+[AXYL]?\d*|RPLP\d|RPSA"
 
 
 # ----------------------------------------------------------------------------- edges
-def mr_edges_from_matrix(matrix_file, min_frac, decays):
+def excluded_genes(genes):
+    """chrY, mitochondrial and cytosolic ribosomal genes: donor sex / cell quality, not regulation."""
+    chry = set(open(CHRY_FILE).read().split())
+    is_mt = genes.str.startswith("MT-")
+    is_ribo = genes.str.fullmatch(RIBO_REGEX)
+    is_y = genes.isin(chry)
+    print(f"  dropping {is_y.sum()} chrY, {is_mt.sum()} mitochondrial, {is_ribo.sum()} ribosomal genes",
+          flush=True)
+    return is_y | is_mt | is_ribo
+
+
+def mr_edges_from_matrix(matrix_file, meta_file, center, min_frac, decays, min_group):
     X = pd.read_csv(matrix_file, sep="\t", index_col=0)
-    expressed = ((X > 0).mean(axis=1) >= min_frac) & (X.var(axis=1) > 0)
-    X = X[expressed]
+    X = X[~excluded_genes(X.index.to_series())]
+
+    if center != "none":
+        # per gene, subtract its mean across each group's metacells (group = study or sample);
+        # groups with too few metacells carry no within-group signal and are dropped
+        meta = pd.read_csv(meta_file).set_index("metacell").loc[X.columns]
+        key = meta["GSE" if center == "study" else "sample"]
+        size = key.map(key.value_counts())
+        X = X.loc[:, (size >= min_group).to_numpy()]
+        key = key[size >= min_group]
+        print(f"  centring by {center}: {key.nunique()} groups with >= {min_group} metacells, "
+              f"{X.shape[1]} metacells kept", flush=True)
+
+    # expression filter on the uncentred values
+    X = X[(X > 0).mean(axis=1) >= min_frac]
+    if center != "none":
+        X = X - X.T.groupby(key.to_numpy()).transform("mean").T.to_numpy()
+    X = X[X.var(axis=1) > 0]
     genes = X.index.to_numpy()
-    print(f"  {len(genes)} genes (expressed in >= {min_frac:.0%} of {X.shape[1]} metacells)", flush=True)
+    print(f"  {len(genes)} genes (detected in >= {min_frac:.0%} of {X.shape[1]} metacells)", flush=True)
 
     Z = X.to_numpy(np.float64)
     Z = (Z - Z.mean(axis=1, keepdims=True)) / Z.std(axis=1, keepdims=True)
@@ -159,9 +194,14 @@ def main():
     p.add_argument("--min-frac", type=float, default=0.05,
                    help="mr: keep genes detected in at least this fraction of metacells")
     p.add_argument("--max-p", type=float, default=0.05, help="keep ClusterONE modules with p <= this")
+    p.add_argument("--center", choices=["none", "study", "sample"], default="none",
+                   help="mr: per gene, subtract its mean within each study (GSE) or sample before correlating")
+    p.add_argument("--min-group", type=int, default=3,
+                   help="mr with --center: drop studies/samples with fewer metacells than this")
     a = p.parse_args()
 
-    outdir = os.path.join(a.wdir, "coexpression", a.source)
+    run_name = a.source if a.source == "grn" or a.center == "none" else f"{a.source}_center-{a.center}"
+    outdir = os.path.join(a.wdir, "coexpression", run_name)
     os.makedirs(outdir, exist_ok=True)
     all_tfs = set(open(TF_FILE).read().split())
 
@@ -170,7 +210,9 @@ def main():
         print(f"{cond} ({a.source}) ...", flush=True)
         if a.source == "mr":
             edges, universe = mr_edges_from_matrix(
-                os.path.join(a.wdir, "coexpression", f"{cond}_metacells.matrix"), a.min_frac, a.decays)
+                os.path.join(a.wdir, "coexpression", f"{cond}_metacells.matrix"),
+                os.path.join(a.wdir, "coexpression", f"{cond}_metacells_meta.csv"),
+                a.center, a.min_frac, a.decays, a.min_group)
         else:
             adj_files = [os.path.join(a.wdir, f"{cond}_adj.tsv")] + sorted(
                 glob.glob(os.path.join(a.wdir, "multi_seed", f"{cond}_adj_seed*.tsv")))
@@ -180,7 +222,7 @@ def main():
         regulons = reg.groupby("TF")["target"].apply(list).to_dict()
 
         for d in a.decays:
-            stem = os.path.join(outdir, f"{cond}_{a.source}_d{d:03d}")
+            stem = os.path.join(outdir, f"{cond}_{run_name}_d{d:03d}")
             e = edges[d]
             m = run_clusterone(e, stem)
             s = annotate(m, cond[0].upper(), d, stem, universe, regulons, all_tfs, a.max_p)
