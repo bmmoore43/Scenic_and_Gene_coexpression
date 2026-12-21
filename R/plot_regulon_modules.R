@@ -16,8 +16,8 @@
 # Usage (ggnet env):
 #   Rscript plot_regulon_modules.R                               # study-centred, decay 5
 #   Rscript plot_regulon_modules.R --center sample --decay 25 --top 3
-# Output in the working directory:
-#   <cond>_regulon_module_matches.tsv   all significant regulon x module overlaps
+# Output in <wdir>/multi_seed/recurrence/plots/ (change with --outdir):
+#   <cond>_regulon_module_matches_<center>_d<decay>.tsv   all significant regulon x module overlaps
 #   <cond>_regulon_modules_<center>_d<decay>.pdf   one page per regulon x module
 
 suppressMessages({
@@ -29,7 +29,8 @@ wdir <- "/w5home/bmoore/sequencing/MSpurgeon/skin_disease_atlas"
 script_dir <- dirname(normalizePath(sub("^--file=", "", grep("^--file=", commandArgs(), value = TRUE)[1])))
 tf_file <- file.path(script_dir, "..", "resources", "allTFs_hg38.txt")
 
-opt <- list(center = "study", decay = 5, top = 2, fdr = 0.05, `min-size` = 5, `min-overlap` = 3)
+opt <- list(center = "study", decay = 5, top = 2, fdr = 0.05, `min-size` = 5, `min-overlap` = 3,
+            outdir = file.path(wdir, "multi_seed", "recurrence", "plots"))
 args <- commandArgs(trailingOnly = TRUE)
 for (i in seq_len(length(args) / 2) * 2 - 1) {
     key <- sub("^--", "", args[i])
@@ -38,6 +39,8 @@ for (i in seq_len(length(args) / 2) * 2 - 1) {
 }
 run <- if (opt$center == "none") "mr" else paste0("mr_center-", opt$center)
 all_tfs <- readLines(tf_file)
+dir.create(opt$outdir, showWarnings = FALSE, recursive = TRUE)
+tag <- sprintf("%s_d%03d", opt$center, as.integer(opt$decay))
 
 node_cols <- c("regulon TF" = "tomato", "regulon target" = "darkorange", "module gene" = "grey60")
 
@@ -120,10 +123,10 @@ for (cond in c("healthy", "disease")) {
     regulons <- split(reg$target, reg$TF)
 
     matches <- match_modules(regulons, modules, universe) |> filter(fdr < opt$fdr)
-    write_tsv(matches, paste0(cond, "_regulon_module_matches.tsv"))
+    write_tsv(matches, file.path(opt$outdir, sprintf("%s_regulon_module_matches_%s.tsv", cond, tag)))
     best <- matches |> group_by(TF) |> slice_min(p, n = opt$top, with_ties = FALSE) |> ungroup() |> arrange(TF, p)
 
-    out <- sprintf("%s_regulon_modules_%s_d%03d.pdf", cond, opt$center, as.integer(opt$decay))
+    out <- file.path(opt$outdir, sprintf("%s_regulon_modules_%s.pdf", cond, tag))
     pdf(out, width = 11, height = 11)
     for (i in seq_len(nrow(best))) {
         mt <- best[i, ]
