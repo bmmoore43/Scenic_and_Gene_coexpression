@@ -32,7 +32,10 @@ R/
   plot_regulon_ggnet.R              whole-network plots per condition; regulon TFs coloured by whether
                                     they are found in both networks or one
   plot_regulons_individual.R        one page per regulon, all targets labelled, TF targets coloured,
-                                    targets that have their own regulon expanded as satellites
+                                    targets that have their own regulon expanded as satellites; --consensus
+                                    for the consensus regulons
+  plot_regulon_modules.R            consensus regulon vs. its best-matching co-expression modules
+                                    (hypergeometric overlap); module networks with MR edge weights
 mr2mods/                            original mutual-rank -> ClusterONE workflow (see below), incl.
                                     cluster_one-1.0.jar
 envs/                               conda environment specs (pyscenic, coexpr, ggnet)
