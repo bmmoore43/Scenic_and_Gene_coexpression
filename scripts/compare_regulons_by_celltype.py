@@ -23,6 +23,7 @@ Run in the pyscenic conda env:
     python compare_regulons_by_celltype.py                         # all lesional diseases
     python compare_regulons_by_celltype.py --disease Psoriasis     # one disease vs healthy
     python compare_regulons_by_celltype.py --within-study          # only studies with both conditions
+    python compare_regulons_by_celltype.py --regulons consensus    # consensus regulons across seeds
 
 Sample IDs: obs has no donor/sample column, so the sample is taken from the cell name
 (barcode removed, e.g. "ACGT..._GSM7157930" -> "GSM7157930") and prefixed with GSE.
@@ -58,7 +59,10 @@ SEED = 777
 
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--wdir", default="/w5home/bmoore/sequencing/MSpurgeon")
+    p.add_argument("--wdir", default="/w5home/bmoore/sequencing/MSpurgeon/skin_disease_atlas")
+    p.add_argument("--regulons", choices=["single", "consensus"], default="single",
+                   help="single: the notebook's run (<cond>_regulons_tracks.pkl); consensus: "
+                        "multi_seed/recurrence/<cond>_consensus_regulons.pkl from regulon_recurrence.py")
     p.add_argument("--adata", default="adata_webportal.h5ad", help="relative to --wdir")
     p.add_argument("--outdir", default=None, help="default: <wdir>/regulon_celltype_compare_<timestamp>")
     p.add_argument("--disease", nargs="+", default=None,
@@ -78,10 +82,15 @@ def parse_args():
 
 
 # ----------------------------------------------------------------------------- scoring
-def load_common_regulons(wdir):
+REGULON_FILES = {"single": "{src}_regulons_tracks.pkl",
+                 "consensus": os.path.join("multi_seed", "recurrence", "{src}_consensus_regulons.pkl")}
+AUC_CACHE = {"single": "common_aucell_tracks.csv", "consensus": "consensus_aucell_tracks.csv"}
+
+
+def load_common_regulons(wdir, kind):
     regs = []
     for src in SOURCES:
-        with open(os.path.join(wdir, f"{src}_regulons_tracks.pkl"), "rb") as f:
+        with open(os.path.join(wdir, REGULON_FILES[kind].format(src=src)), "rb") as f:
             regs += [r.rename(f"{r.name}|{src}") for r in pickle.load(f)]
     return regs
 
@@ -216,7 +225,8 @@ def plot_top_hits(pb, res, pdf, n=12):
 # ----------------------------------------------------------------------------- main
 def main():
     a = parse_args()
-    outdir = a.outdir or os.path.join(a.wdir, f"regulon_celltype_compare_{time.strftime('%Y%m%d_%H%M%S')}")
+    tag = "" if a.regulons == "single" else "consensus_"
+    outdir = a.outdir or os.path.join(a.wdir, f"regulon_celltype_compare_{tag}{time.strftime('%Y%m%d_%H%M%S')}")
     os.makedirs(outdir, exist_ok=True)
 
     print("Reading AnnData (backed) ...", flush=True)
@@ -226,12 +236,12 @@ def main():
     # same cell definitions as the notebook; the AUC cache always covers all of these
     keep = ((status == "Healthy") | ((status != "Healthy") & (lesion == "Lesional"))).to_numpy()
 
-    auc_cache = os.path.join(a.wdir, "common_aucell_tracks.csv")
+    auc_cache = os.path.join(a.wdir, AUC_CACHE[a.regulons])
     if os.path.exists(auc_cache):
         print(f"Using cached AUC: {auc_cache}")
         auc = pd.read_csv(auc_cache, index_col=0)
     else:
-        regs = load_common_regulons(a.wdir)
+        regs = load_common_regulons(a.wdir, a.regulons)
         gene_names = pd.read_csv(os.path.join(a.wdir, "grn_genes.txt"), header=None)[0].tolist()
         print(f"Scoring {keep.sum()} cells with {len(regs)} regulons ...", flush=True)
         auc = score_common_regulons(adata, keep, gene_names, regs, a.chunk, a.num_workers)
