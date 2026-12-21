@@ -23,6 +23,8 @@ scripts/
   compare_regulons_by_celltype.py   rescore all cells with one shared regulon set; per-cell-type
                                     healthy vs disease test on per-sample means (Mann-Whitney + BH),
                                     RSS per cell type; --within-study and --disease options
+  combine_regulon_tests.py          one heatmap/table of the three healthy vs disease tests per regulon x
+                                    cell type
   export_regulons.py                regulon .pkl -> long TSV, summary TSV, GMT
   multi_seed_grn.py                 repeat GRNBoost2 + pruning with new seeds (recurrence analysis)
   regulon_recurrence.py             count how often each regulon and target recurs across runs;
@@ -71,6 +73,10 @@ ClusterONE), `ggnet` (R plotting). Create with `conda env create -f envs/<name>.
    ```
    Then rerun step 3 on the consensus regulons:
    `python scripts/compare_regulons_by_celltype.py --regulons consensus [--within-study]`
+   With `--within-study` the script also fits `AUC ~ condition + study` (study-adjusted test). To see
+   all three tests together (all samples, within-study, study-adjusted) in one table and heatmap:
+   `python scripts/combine_regulon_tests.py --all <all-samples dir> --within <within-study dir>`
+   (`*`/`**`/`***` = significant in 1/2/3 tests in the same direction, `x` = opposite directions).
    After step 6's `plot_regulon_modules.R`, `--regulons matched` scores each consensus regulon cut to
    the TF plus its targets in the best-matching co-expression modules (`--match-run study_d025`,
    `--match-top 2`); regulons with no matching module are left out.

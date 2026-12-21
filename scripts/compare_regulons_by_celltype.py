@@ -22,7 +22,8 @@ Run in the pyscenic conda env:
     conda activate pyscenic
     python compare_regulons_by_celltype.py                         # all lesional diseases
     python compare_regulons_by_celltype.py --disease Psoriasis     # one disease vs healthy
-    python compare_regulons_by_celltype.py --within-study          # only studies with both conditions
+    python compare_regulons_by_celltype.py --within-study          # only studies with both conditions;
+                                                                   # also writes the study-adjusted test
     python compare_regulons_by_celltype.py --regulons consensus    # consensus regulons across seeds
     python compare_regulons_by_celltype.py --regulons matched      # consensus targets confirmed by
                                                                    # co-expression modules
@@ -192,6 +193,24 @@ def differential_activity(auc, meta, min_cells, min_samples):
     return pb, res.sort_values("pval")
 
 
+def study_adjusted(pb, regs, min_samples):
+    """Per regulon x cell type: OLS AUC ~ condition + study on the pseudobulk, so the disease effect is
+    estimated within studies. coef = disease - healthy after adjustment; p from its t-test; BH FDR."""
+    import statsmodels.formula.api as smf
+    pb = pb.assign(GSE=pb["sample"].str.split(":").str[0])
+    rows = []
+    for ct, d in pb.groupby("celltype"):
+        if (d.condition == "healthy").sum() < min_samples or (d.condition == "disease").sum() < min_samples:
+            continue
+        for reg in regs:
+            f = smf.ols('y ~ C(condition, Treatment("healthy")) + C(GSE)', d.rename(columns={reg: "y"})).fit()
+            k = [x for x in f.params.index if "condition" in x][0]
+            rows.append((ct, reg, f.params[k], f.pvalues[k]))
+    res = pd.DataFrame(rows, columns=["celltype", "regulon", "coef", "p"])
+    res["fdr"] = multipletests(res["p"], method="fdr_bh")[1]
+    return res
+
+
 def rss_by_celltype(auc, labels):
     """1 - Jensen-Shannon distance between each regulon's AUC distribution and each cell type."""
     P = auc.to_numpy(np.float64)
@@ -307,6 +326,10 @@ def main():
     pb.to_csv(os.path.join(outdir, "pseudobulk_auc.csv"), index=False)
     res.to_csv(os.path.join(outdir, "differential_regulon_activity.csv"), index=False)
     print(f"  {(res.fdr < a.fdr).sum()} / {len(res)} regulon x cell type tests at FDR < {a.fdr}")
+    if a.within_study:
+        adj = study_adjusted(pb, auc.columns.tolist(), a.min_samples)
+        adj.to_csv(os.path.join(outdir, "differential_regulon_activity_study_adjusted.csv"), index=False)
+        print(f"  study-adjusted (AUC ~ condition + study): {(adj.fdr < a.fdr).sum()} / {len(adj)} at FDR < {a.fdr}")
 
     print("RSS ...", flush=True)
     rss = {}
