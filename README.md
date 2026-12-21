@@ -71,6 +71,9 @@ ClusterONE), `ggnet` (R plotting). Create with `conda env create -f envs/<name>.
    ```
    Then rerun step 3 on the consensus regulons:
    `python scripts/compare_regulons_by_celltype.py --regulons consensus [--within-study]`
+   After step 6's `plot_regulon_modules.R`, `--regulons matched` scores each consensus regulon cut to
+   the TF plus its targets in the best-matching co-expression modules (`--match-run study_d025`,
+   `--match-top 2`); regulons with no matching module are left out.
 5. **Co-expression modules**:
    ```bash
    python scripts/build_metacells.py               # pyscenic env

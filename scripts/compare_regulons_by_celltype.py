@@ -24,6 +24,8 @@ Run in the pyscenic conda env:
     python compare_regulons_by_celltype.py --disease Psoriasis     # one disease vs healthy
     python compare_regulons_by_celltype.py --within-study          # only studies with both conditions
     python compare_regulons_by_celltype.py --regulons consensus    # consensus regulons across seeds
+    python compare_regulons_by_celltype.py --regulons matched      # consensus targets confirmed by
+                                                                   # co-expression modules
 
 Sample IDs: obs has no donor/sample column, so the sample is taken from the cell name
 (barcode removed, e.g. "ACGT..._GSM7157930" -> "GSM7157930") and prefixed with GSE.
@@ -60,9 +62,16 @@ SEED = 777
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--wdir", default="/w5home/bmoore/sequencing/MSpurgeon/skin_disease_atlas")
-    p.add_argument("--regulons", choices=["single", "consensus"], default="single",
+    p.add_argument("--regulons", choices=["single", "consensus", "matched"], default="single",
                    help="single: the notebook's run (<cond>_regulons_tracks.pkl); consensus: "
-                        "multi_seed/recurrence/<cond>_consensus_regulons.pkl from regulon_recurrence.py")
+                        "multi_seed/recurrence/<cond>_consensus_regulons.pkl from regulon_recurrence.py; "
+                        "matched: each consensus regulon cut to the TF plus its targets that lie in its "
+                        "best-matching co-expression modules (plot_regulon_modules.R); regulons with no "
+                        "matching module are dropped")
+    p.add_argument("--match-run", default="study_d025",
+                   help="matched: which <cond>_regulon_module_matches_<run>.tsv to use")
+    p.add_argument("--match-top", type=int, default=2,
+                   help="matched: use the overlap genes of this many best modules per regulon")
     p.add_argument("--adata", default="adata_webportal.h5ad", help="relative to --wdir")
     p.add_argument("--outdir", default=None, help="default: <wdir>/regulon_celltype_compare_<timestamp>")
     p.add_argument("--disease", nargs="+", default=None,
@@ -84,10 +93,32 @@ def parse_args():
 # ----------------------------------------------------------------------------- scoring
 REGULON_FILES = {"single": "{src}_regulons_tracks.pkl",
                  "consensus": os.path.join("multi_seed", "recurrence", "{src}_consensus_regulons.pkl")}
-AUC_CACHE = {"single": "common_aucell_tracks.csv", "consensus": "consensus_aucell_tracks.csv"}
+AUC_CACHE = {"single": "common_aucell_tracks.csv", "consensus": "consensus_aucell_tracks.csv",
+             "matched": "matched_{run}_top{top}_aucell_tracks.csv"}
+MATCHES = os.path.join("multi_seed", "recurrence", "plots", "{src}_regulon_module_matches_{run}.tsv")
 
 
-def load_common_regulons(wdir, kind):
+def load_matched_regulons(wdir, run, top):
+    """Consensus regulons cut to the TF + the targets shared with their best-matching modules."""
+    regs = []
+    for src in SOURCES:
+        with open(os.path.join(wdir, REGULON_FILES["consensus"].format(src=src)), "rb") as f:
+            cons = {r.transcription_factor: r for r in pickle.load(f)}
+        m = pd.read_csv(os.path.join(wdir, MATCHES.format(src=src, run=run)), sep="\t")
+        best = m.sort_values("p").groupby("TF").head(top)
+        for tf, d in best.groupby("TF"):
+            keep = set(",".join(d.overlap_genes).split(",")) | {tf}
+            r = cons[tf]
+            regs.append(r.copy(name=f"{r.name}|{src}",
+                               gene2weight={g: w for g, w in r.gene2weight.items() if g in keep}))
+        print(f"  {src}: {len(best.TF.unique())} of {len(cons)} consensus regulons have a matching module: "
+              + ", ".join(f"{r.transcription_factor} {len(r.gene2weight)}" for r in regs if r.name.endswith(src)))
+    return regs
+
+
+def load_common_regulons(wdir, kind, run=None, top=None):
+    if kind == "matched":
+        return load_matched_regulons(wdir, run, top)
     regs = []
     for src in SOURCES:
         with open(os.path.join(wdir, REGULON_FILES[kind].format(src=src)), "rb") as f:
@@ -225,7 +256,7 @@ def plot_top_hits(pb, res, pdf, n=12):
 # ----------------------------------------------------------------------------- main
 def main():
     a = parse_args()
-    tag = "" if a.regulons == "single" else "consensus_"
+    tag = {"single": "", "consensus": "consensus_", "matched": f"matched_{a.match_run}_"}[a.regulons]
     outdir = a.outdir or os.path.join(a.wdir, f"regulon_celltype_compare_{tag}{time.strftime('%Y%m%d_%H%M%S')}")
     os.makedirs(outdir, exist_ok=True)
 
@@ -236,12 +267,12 @@ def main():
     # same cell definitions as the notebook; the AUC cache always covers all of these
     keep = ((status == "Healthy") | ((status != "Healthy") & (lesion == "Lesional"))).to_numpy()
 
-    auc_cache = os.path.join(a.wdir, AUC_CACHE[a.regulons])
+    auc_cache = os.path.join(a.wdir, AUC_CACHE[a.regulons].format(run=a.match_run, top=a.match_top))
     if os.path.exists(auc_cache):
         print(f"Using cached AUC: {auc_cache}")
         auc = pd.read_csv(auc_cache, index_col=0)
     else:
-        regs = load_common_regulons(a.wdir, a.regulons)
+        regs = load_common_regulons(a.wdir, a.regulons, a.match_run, a.match_top)
         gene_names = pd.read_csv(os.path.join(a.wdir, "grn_genes.txt"), header=None)[0].tolist()
         print(f"Scoring {keep.sum()} cells with {len(regs)} regulons ...", flush=True)
         auc = score_common_regulons(adata, keep, gene_names, regs, a.chunk, a.num_workers)
