@@ -17,8 +17,9 @@
 # genes are co-expressed. It is shown on each page.
 #
 # Usage (ggnet env):
-#   Rscript plot_regulon_modules.R                               # study-centred, decay 5
-#   Rscript plot_regulon_modules.R --center sample --decay 25 --top 3
+#   Rscript plot_regulon_modules.R                               # study-centred, decay 25 (default)
+#   Rscript plot_regulon_modules.R --center none                 # uncentred, as a sensitivity check
+#   Rscript plot_regulon_modules.R --center sample --decay 5 --top 3
 # Output in <wdir>/multi_seed/recurrence/plots/ (change with --outdir):
 #   <cond>_regulon_module_matches_<center>_d<decay>.tsv   all significant regulon x module overlaps
 #   <cond>_regulon_modules_<center>_d<decay>.pdf   one page per regulon x module
@@ -32,7 +33,7 @@ wdir <- "/w5home/bmoore/sequencing/MSpurgeon/skin_disease_atlas"
 script_dir <- dirname(normalizePath(sub("^--file=", "", grep("^--file=", commandArgs(), value = TRUE)[1])))
 tf_file <- file.path(script_dir, "..", "resources", "allTFs_hg38.txt")
 
-opt <- list(center = "study", decay = 5, top = 2, fdr = 0.05, `min-size` = 5, `min-overlap` = 3,
+opt <- list(center = "study", decay = 25, top = 2, fdr = 0.05, `min-size` = 5, `min-overlap` = 3,
             outdir = file.path(wdir, "multi_seed", "recurrence", "plots"))
 args <- commandArgs(trailingOnly = TRUE)
 for (i in seq_len(length(args) / 2) * 2 - 1) {

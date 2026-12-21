@@ -25,6 +25,8 @@ scripts/
                                     RSS per cell type; --within-study and --disease options
   export_regulons.py                regulon .pkl -> long TSV, summary TSV, GMT
   multi_seed_grn.py                 repeat GRNBoost2 + pruning with new seeds (recurrence analysis)
+  regulon_recurrence.py             count how often each regulon and target recurs across runs;
+                                    writes consensus regulons (.pkl, long TSV, GMT)
   build_metacells.py                kNN/k-means metacells in scVI space, per sample x cell type
   coexpr_modules.py                 MR edges (metacell Pearson, or GRNBoost2 importance) -> ClusterONE
                                     modules, annotated with TFs and best-matching SCENIC regulon
@@ -34,8 +36,8 @@ R/
   plot_regulons_individual.R        one page per regulon, all targets labelled, TF targets coloured,
                                     targets that have their own regulon expanded as satellites; --consensus
                                     for the consensus regulons
-  plot_regulon_modules.R            consensus regulon vs. its best-matching co-expression modules
-                                    (hypergeometric overlap); module networks with MR edge weights
+  plot_regulon_modules.R            consensus regulon vs. its best-matching MR co-expression modules
+                                    (hypergeometric overlap); one network page per regulon x module
 mr2mods/                            original mutual-rank -> ClusterONE workflow (see below), incl.
                                     cluster_one-1.0.jar
 envs/                               conda environment specs (pyscenic, coexpr, ggnet)
@@ -62,13 +64,42 @@ ClusterONE), `ggnet` (R plotting). Create with `conda env create -f envs/<name>.
 3. **Compare activity by cell type** (`pyscenic`):
    `python scripts/compare_regulons_by_celltype.py [--within-study] [--disease Psoriasis]`
 4. **Regulon recurrence** (`pyscenic`, ~70 min per seed per condition at 20 workers):
-   `python scripts/multi_seed_grn.py --condition healthy --seeds 101 102 103 104 105 --workers 20`
+   ```bash
+   python scripts/multi_seed_grn.py --condition healthy --seeds 101 102 103 104 105 --workers 20
+   python scripts/multi_seed_grn.py --condition disease --seeds 101 102 103 104 105 --workers 20
+   python scripts/regulon_recurrence.py            # consensus: >= 5 of 6 runs (--min-frac 0.8)
+   ```
+   Then rerun step 3 on the consensus regulons:
+   `python scripts/compare_regulons_by_celltype.py --regulons consensus [--within-study]`
 5. **Co-expression modules**:
-   `python scripts/build_metacells.py` (`pyscenic`), then
-   `python scripts/coexpr_modules.py mr --center study|sample|none` and
-   `python scripts/coexpr_modules.py grn` (`coexpr`)
-6. **Plots** (`ggnet`): `Rscript R/plot_regulon_ggnet.R`,
-   `Rscript R/plot_regulons_individual.R [top_n] [TF ...]`
+   ```bash
+   python scripts/build_metacells.py               # pyscenic env
+   python scripts/coexpr_modules.py mr --center study   # coexpr env; decays 5 and 25 by default
+   python scripts/coexpr_modules.py mr --center none    # optional: uncentred, sensitivity check
+   python scripts/coexpr_modules.py mr --center sample  # optional: within-donor variation only
+   python scripts/coexpr_modules.py grn                 # optional: GRNBoost2 edges, no pruning
+   ```
+6. **Plots** (`ggnet`). `plot_regulon_ggnet.R` and `plot_regulons_individual.R` write their PDFs
+   to the current directory, so run them from where you want the output:
+   ```bash
+   cd <wdir>/multi_seed/recurrence/plots
+   Rscript <repo>/R/plot_regulon_ggnet.R                       # whole networks, single run
+   Rscript <repo>/R/plot_regulons_individual.R [top_n] [TF ...] # one page per regulon, single run
+   Rscript <repo>/R/plot_regulons_individual.R --consensus     # same, consensus regulons
+   ```
+   `plot_regulon_modules.R` needs steps 4 and 5 and writes to
+   `<wdir>/multi_seed/recurrence/plots/` (change with `--outdir`):
+   ```bash
+   Rscript R/plot_regulon_modules.R                    # study-centred MR, decay 25 (default)
+   Rscript R/plot_regulon_modules.R --center none      # uncentred, to compare
+   Rscript R/plot_regulon_modules.R --center study --decay 5 --top 3
+   ```
+   Options: `--center study|sample|none` (which `coexpr_modules.py mr` run to read), `--decay 5|25`,
+   `--top` (modules plotted per regulon, default 2), `--fdr` (0.05), `--min-size` (smallest module
+   tested, 5), `--min-overlap` (fewest shared genes, 3). Output per condition:
+   `<cond>_regulon_module_matches_<center>_d<decay>.tsv` (all significant regulon x module
+   overlaps) and `<cond>_regulon_modules_<center>_d<decay>.pdf`. Regulons with no significant
+   module are listed on the console.
 
 ## Inputs not in this repo
 
@@ -100,6 +131,31 @@ defaults to the Stewart Lab file system; change it for other data.
   keeps differences between donors); `--center sample` subtracts it within each sample (keeps only
   variation within a donor, e.g. between cell types and states). Modules found with both are the
   most robust.
+- **Which co-expression setting.** Study-centred MR at decay 25 is the default for comparing
+  regulons with modules. In the skin atlas most disease studies contain a single disease, so
+  without centring, disease and study batch move together and cannot be told apart; centring
+  removes both, and tests whether a regulon's targets co-vary within studies. Decay 25 gives
+  modules of ~40 genes (decay 5: ~10). Regulons that match under both centred and uncentred MR
+  are the most robust.
+- **Consensus regulons.** GRNBoost2 is stochastic and cisTarget keeps modules only above NES 3, so
+  one run's regulons include borderline calls. `regulon_recurrence.py` keeps a regulon only if it
+  is found in >= 80% of runs (5 of 6), and within it only targets found in >= 80% of runs, and
+  drops regulons with fewer than 10 consensus targets.
+- **Regulon vs. module matching** (`plot_regulon_modules.R`). Each consensus regulon is tested for
+  overlap with every ClusterONE module of >= 5 genes (hypergeometric, universe = genes in the
+  co-expression network, BH over all pairs). On each page, nodes are the module genes plus the
+  regulon TF (hub). Edges:
+  | Edge | Meaning |
+  |---|---|
+  | grey, solid | co-expression between module genes (width = MR weight) |
+  | green, solid | TF co-expressed with a gene that is not a consensus target |
+  | purple, solid | TF co-expressed with a consensus target |
+  | red, dashed | consensus target with no co-expression edge to the TF |
+
+  Only edge width encodes co-expression strength; the layout (Fruchterman-Reingold) uses which
+  genes are connected, not how strongly. SCENIC requires only a weak positive TF-target
+  correlation (rho > 0.03), so a regulon can have no matching module; its targets then do not
+  form a co-expressed group.
 - **Metacells** reduce single-cell dropout noise before correlation: ~30 cells each, never
   crossing sample or cell-type boundaries.
 
