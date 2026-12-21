@@ -9,6 +9,7 @@
 #   Rscript plot_regulons_individual.R                      # healthy + disease, top 40 targets
 #   Rscript plot_regulons_individual.R 60                   # top 60 targets per regulon
 #   Rscript plot_regulons_individual.R 0 STAT1 CREB3L1      # all targets, only these TFs
+#   Rscript plot_regulons_individual.R --consensus          # consensus regulons (multi_seed/recurrence/)
 # Output: <name>_regulons_individual.pdf in the working directory, one page per regulon.
 
 suppressMessages({
@@ -20,6 +21,8 @@ wdir    <- "/w5home/bmoore/sequencing/MSpurgeon/skin_disease_atlas"
 script_dir <- dirname(normalizePath(sub("^--file=", "", grep("^--file=", commandArgs(), value = TRUE)[1])))
 tf_file <- file.path(script_dir, "..", "resources", "allTFs_hg38.txt") # same list GRNBoost2 used
 args    <- commandArgs(trailingOnly = TRUE)
+consensus <- "--consensus" %in% args   # consensus regulons from regulon_recurrence.py
+args    <- setdiff(args, "--consensus")
 top_n   <- if (length(args) >= 1) as.integer(args[1]) else 40     # 0 = all targets
 only_tf <- if (length(args) >= 2) args[-1] else NULL
 top_sub <- 25   # targets shown per satellite regulon (0 = all)
@@ -100,7 +103,7 @@ plot_regulon <- function(e, net_edges, reg_tfs) {
     big <- nodes$name == hub | nodes$name %in% subs
     p <- ggnet2(net, mode = as.matrix(nodes[, c("x", "y")]),
                 color = "type", palette = cols,
-                size = ifelse(nodes$name == hub, 16, ifelse(big, 15, 2.5)), size.legend = FALSE,
+                size = ifelse(nodes$name == hub, 20, ifelse(big, 15, 1.5)), max_size = 20, size.legend = FALSE,
                 edge.size = 0.2 + 2.3 * edges$weight / wmax,
                 edge.color = unname(edge_cols[edges$kind]),
                 arrow.size = 4, arrow.gap = 0.012)
@@ -143,7 +146,7 @@ plot_regulon <- function(e, net_edges, reg_tfs) {
                   size = fs, show.legend = FALSE,
                   fontface = ifelse(lab$label %in% all_tfs, "bold", "plain")) +
         annotate("text", x = sx(inner$x), y = sy(inner$y), label = inner$name,
-                 colour = "white", fontface = "bold", size = ifelse(inner$name == hub, 3, 2.4)) +
+                 colour = "white", fontface = "bold", size = ifelse(inner$name == hub, 3.2, 2.6) * pmin(1, 6 / nchar(inner$name))) +
         coord_fixed(ratio = ry / rx, clip = "off") +
         scale_x_continuous(expand = expansion(mult = 0.12)) +
         scale_y_continuous(expand = expansion(mult = 0.12)) +
@@ -154,20 +157,22 @@ plot_regulon <- function(e, net_edges, reg_tfs) {
                                 if (k > 1) "s" else "", paste(subs, collapse = ", "), top_sub) else "",
                  if (length(recip)) sprintf("; reciprocal: %s also target%s %s",
                                 paste(recip, collapse = ", "), if (length(recip) > 1) "" else "s", hub) else "",
-                 "\nedge width = GRNBoost2 importance; dashed curve = satellite TF -> gene already shown")) +
-        guides(size = "none") +
+                 if (consensus) "\nconsensus regulon (targets in >= 5 of 6 runs); edge width = mean GRNBoost2 importance; " else "\nedge width = GRNBoost2 importance; ", "dashed curve = satellite TF -> gene already shown")) +
+        guides(size = "none", colour = guide_legend(override.aes = list(size = 4))) +
         theme(legend.position = "bottom", legend.title = element_blank(),
               axis.text = element_blank(), axis.ticks = element_blank(), axis.title = element_blank())
 }
 
 for (name in c("healthy", "disease")) {
-    net_edges <- read_tsv(file.path(wdir, paste0(name, "_regulons_long.tsv")), show_col_types = FALSE) |>
+    infile <- if (consensus) file.path(wdir, "multi_seed", "recurrence", paste0(name, "_consensus_regulons_long.tsv"))
+              else file.path(wdir, paste0(name, "_regulons_long.tsv"))
+    net_edges <- read_tsv(infile, show_col_types = FALSE) |>
         filter(TF != target)                    # drop the TF -> itself entry
     reg_tfs <- unique(net_edges$TF)             # TFs with their own regulon in this network
     edges <- if (is.null(only_tf)) net_edges else filter(net_edges, TF %in% only_tf)
     edges <- edges |> group_by(regulon) |> top_targets(top_n) |> ungroup()
 
-    out <- paste0(name, "_regulons_individual.pdf")
+    out <- paste0(name, if (consensus) "_consensus" else "", "_regulons_individual.pdf")
     pdf(out, width = 12, height = 12)
     for (r in sort(unique(edges$regulon)))
         suppressMessages(print(plot_regulon(filter(edges, regulon == r), net_edges, reg_tfs)))
