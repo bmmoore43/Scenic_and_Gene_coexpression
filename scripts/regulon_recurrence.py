@@ -1,0 +1,146 @@
+#!/usr/bin/env python
+"""
+Regulon recurrence across GRNBoost2 seeds, and consensus regulons.
+
+Uses the notebook's run (<cond>_regulons_tracks.pkl, seed 777) plus every
+multi_seed/<cond>_regulons_seed<seed>.pkl from multi_seed_grn.py. GRNBoost2 is stochastic and
+cisTarget keeps modules only above NES 3, so a regulon or a target found in one run may be a
+borderline call. Counting how often each one recurs separates stable regulons from noise.
+
+Per condition, in <wdir>/multi_seed/recurrence/:
+    <cond>_regulon_recurrence.tsv      per TF: runs with a regulon, fraction, median size,
+                                       consensus targets
+    <cond>_target_recurrence.tsv       per TF x target: runs, fraction, mean weight, consensus flag
+    <cond>_consensus_regulons.pkl      consensus regulons (ctxcore Regulon objects, for AUCell)
+    <cond>_consensus_regulons_long.tsv same as long TSV: regulon, TF, target, weight, n_runs
+    <cond>_consensus_regulons.gmt
+and healthy_vs_disease_consensus.tsv comparing the two conditions' consensus regulons.
+
+Consensus: the regulon is found in >= --min-frac of runs, and each target is kept if it is in the
+TF's regulon in >= --min-frac of runs (counted over all runs). The TF itself is always kept.
+Regulons with fewer than --min-targets consensus targets are dropped.
+
+Run in the pyscenic env:
+    python regulon_recurrence.py                 # 80%: >= 5 of 6 runs
+    python regulon_recurrence.py --min-frac 0.5
+"""
+import argparse
+import glob
+import os
+import pickle
+import re
+import warnings
+
+import numpy as np
+import pandas as pd
+
+warnings.filterwarnings("ignore", category=UserWarning)
+from ctxcore.genesig import Regulon  # noqa: E402
+
+
+def load_runs(wdir, cond):
+    files = {"777": os.path.join(wdir, f"{cond}_regulons_tracks.pkl")}
+    for f in sorted(glob.glob(os.path.join(wdir, "multi_seed", f"{cond}_regulons_seed*.pkl"))):
+        files[re.search(r"seed(\d+)\.pkl$", f).group(1)] = f
+    runs = {}
+    for seed, f in files.items():
+        with open(f, "rb") as fh:
+            runs[seed] = {r.transcription_factor: r for r in pickle.load(fh)}
+    return runs
+
+
+def recurrence(runs, min_frac, min_targets):
+    n = len(runs)
+    need = int(np.ceil(min_frac * n - 1e-9))
+    rows = []
+    for seed, regs in runs.items():
+        for tf, r in regs.items():
+            for g, w in r.gene2weight.items():
+                rows.append((tf, g, seed, w))
+    edges = pd.DataFrame(rows, columns=["TF", "target", "seed", "weight"])
+
+    tg = (edges.groupby(["TF", "target"])
+               .agg(n_runs=("seed", "nunique"), mean_weight=("weight", "mean"))
+               .reset_index())
+    tg["frac_runs"] = tg["n_runs"] / n
+    tg["consensus"] = (tg["n_runs"] >= need) | (tg["TF"] == tg["target"])
+
+    sizes = edges.groupby(["TF", "seed"]).size()
+    reg = pd.DataFrame({
+        "n_runs": edges.groupby("TF")["seed"].nunique(),
+        "median_size": sizes.groupby("TF").median(),
+        "min_size": sizes.groupby("TF").min(),
+        "max_size": sizes.groupby("TF").max(),
+    })
+    reg["frac_runs"] = reg["n_runs"] / n
+    reg["runs"] = edges.groupby("TF")["seed"].apply(lambda s: ",".join(sorted(set(s), key=int)))
+    cons = tg[tg["consensus"] & (tg["TF"] != tg["target"])]
+    reg["consensus_targets"] = cons.groupby("TF").size().reindex(reg.index, fill_value=0)
+    reg["consensus"] = (reg["n_runs"] >= need) & (reg["consensus_targets"] >= min_targets)
+    reg = reg.sort_values(["n_runs", "consensus_targets"], ascending=False)
+    return reg, tg, need
+
+
+def write_consensus(reg, tg, outstem):
+    keep = reg.index[reg["consensus"]]
+    c = tg[tg["consensus"] & tg["TF"].isin(keep)].copy()
+    c["regulon"] = c["TF"] + "(+)"
+    c = c.sort_values(["regulon", "mean_weight"], ascending=[True, False])
+    c[["regulon", "TF", "target", "mean_weight", "n_runs"]].rename(columns={"mean_weight": "weight"}) \
+        .to_csv(outstem + "_consensus_regulons_long.tsv", sep="\t", index=False)
+
+    regulons = []
+    for tf, d in c.groupby("TF"):
+        g2w = dict(zip(d["target"], d["mean_weight"]))
+        g2w[tf] = 1.0
+        regulons.append(Regulon(name=f"{tf}(+)", gene2weight=g2w, transcription_factor=tf,
+                                gene2occurrence={}, context=frozenset({"activating", "consensus"})))
+    with open(outstem + "_consensus_regulons.pkl", "wb") as f:
+        pickle.dump(regulons, f)
+    with open(outstem + "_consensus_regulons.gmt", "w") as f:
+        for r in regulons:
+            f.write("\t".join([r.name, r.transcription_factor, *sorted(r.genes)]) + "\n")
+    return {r.transcription_factor: set(r.genes) for r in regulons}
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--wdir", default="/w5home/bmoore/sequencing/MSpurgeon/skin_disease_atlas")
+    p.add_argument("--min-frac", type=float, default=0.8)
+    p.add_argument("--min-targets", type=int, default=10)
+    a = p.parse_args()
+    outdir = os.path.join(a.wdir, "multi_seed", "recurrence")
+    os.makedirs(outdir, exist_ok=True)
+
+    consensus = {}
+    for cond in ["healthy", "disease"]:
+        runs = load_runs(a.wdir, cond)
+        reg, tg, need = recurrence(runs, a.min_frac, a.min_targets)
+        stem = os.path.join(outdir, cond)
+        reg.to_csv(stem + "_regulon_recurrence.tsv", sep="\t")
+        tg.sort_values(["TF", "n_runs", "mean_weight"], ascending=[True, False, False]) \
+            .to_csv(stem + "_target_recurrence.tsv", sep="\t", index=False)
+        consensus[cond] = write_consensus(reg, tg, stem)
+        print(f"{cond}: {len(runs)} runs (seeds {', '.join(runs)}), {len(reg)} TFs with a regulon in any run; "
+              f"{(reg.n_runs >= need).sum()} in >= {need} runs; {reg.consensus.sum()} consensus regulons "
+              f"(>= {a.min_targets} targets in >= {need} runs)")
+
+    # healthy vs disease consensus
+    rows = []
+    for tf in sorted(set(consensus["healthy"]) | set(consensus["disease"])):
+        h, d = consensus["healthy"].get(tf, set()), consensus["disease"].get(tf, set())
+        h.discard(tf); d.discard(tf)
+        rows.append(dict(TF=tf, in_healthy=bool(h), in_disease=bool(d), n_healthy=len(h), n_disease=len(d),
+                         n_shared=len(h & d), jaccard=len(h & d) / len(h | d) if h | d else np.nan,
+                         healthy_only_targets=",".join(sorted(h - d)),
+                         disease_only_targets=",".join(sorted(d - h)),
+                         shared_targets=",".join(sorted(h & d))))
+    cmp = pd.DataFrame(rows)
+    cmp.to_csv(os.path.join(outdir, "healthy_vs_disease_consensus.tsv"), sep="\t", index=False)
+    both = cmp[cmp.in_healthy & cmp.in_disease]
+    print(f"consensus regulons: {len(both)} in both, {(cmp.in_healthy & ~cmp.in_disease).sum()} healthy only, "
+          f"{(~cmp.in_healthy & cmp.in_disease).sum()} disease only; outputs in {outdir}")
+
+
+if __name__ == "__main__":
+    main()
