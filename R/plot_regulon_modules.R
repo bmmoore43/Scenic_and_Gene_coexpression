@@ -6,8 +6,11 @@
 # matching modules per regulon are drawn as networks:
 #   nodes        module genes, plus the regulon TF as a hub (red)
 #   node colour  orange = consensus target of the regulon, grey = other module gene
-#   grey edges   co-expression (mutual-rank edge weight from the .abc file, width = weight)
-#   red dashed   regulon TF -> its consensus targets in the module
+#   edges        solid = co-expression (mutual-rank edge from the .abc file, width = weight):
+#                  grey between module genes, green from the TF hub, purple from the TF hub to a
+#                  consensus target (co-expressed and in the regulon);
+#                dashed red = TF -> consensus target with no co-expression edge
+#                The TF's co-expression edges are shown even when the TF is not in the module.
 #   labels       TF genes in bold blue
 # All ClusterONE modules of size >= --min-size are considered, not only those with ClusterONE
 # p <= 0.05: that p tests how separate a module is from the rest of the network, not whether its
@@ -42,6 +45,8 @@ all_tfs <- readLines(tf_file)
 dir.create(opt$outdir, showWarnings = FALSE, recursive = TRUE)
 tag <- sprintf("%s_d%03d", opt$center, as.integer(opt$decay))
 
+edge_cols <- c("coexpression" = "grey70", "regulon only" = "tomato",
+               "TF coexpression" = "forestgreen", "TF coexpression + regulon" = "purple")
 node_cols <- c("regulon TF" = "tomato", "regulon target" = "darkorange", "module gene" = "grey60")
 
 match_modules <- function(regulons, modules, universe) {
@@ -67,11 +72,19 @@ match_modules <- function(regulons, modules, universe) {
 
 plot_match <- function(mt, genes, edges, targets, c1) {
     tf <- mt$TF
-    co <- edges |> filter(a %in% genes, b %in% genes) |> mutate(kind = "coexpression")
-    tg <- intersect(targets, genes)
-    reg_e <- data.frame(a = tf, b = setdiff(tg, tf), weight = NA_real_, kind = "regulon")
-    e <- bind_rows(co, reg_e) |> filter(a != b) |> distinct(a, b, .keep_all = TRUE)
     nodes <- union(tf, genes)
+    tg <- setdiff(intersect(targets, genes), tf)
+    co <- edges |> filter(a %in% nodes, b %in% nodes, a != b) |>
+        mutate(other = ifelse(a == tf, b, a),
+               kind = case_when(a != tf & b != tf ~ "coexpression",
+                                other %in% tg ~ "TF coexpression + regulon",
+                                TRUE ~ "TF coexpression")) |> select(-other)
+    tf_co <- co |> filter(kind != "coexpression") |> mutate(o = ifelse(a == tf, b, a)) |> pull(o)
+    ro <- setdiff(tg, tf_co)
+    reg_e <- data.frame(a = rep(tf, length(ro)), b = ro, weight = rep(NA_real_, length(ro)), kind = rep("regulon only", length(ro)))
+    # grey edges first so the TF's edges are drawn on top
+    e <- bind_rows(co, reg_e) |> distinct(a, b, .keep_all = TRUE) |>
+        arrange(factor(kind, c("coexpression", "regulon only", "TF coexpression", "TF coexpression + regulon")))
 
     net <- network.initialize(length(nodes), directed = FALSE)
     network.vertex.names(net) <- nodes
@@ -84,9 +97,9 @@ plot_match <- function(mt, genes, edges, targets, c1) {
     p <- ggnet2(net, mode = "fruchtermanreingold",
                 color = "type", palette = node_cols,
                 size = ifelse(nodes == tf, 14, 4), max_size = 14, size.legend = FALSE,
-                edge.size = ifelse(e$kind == "regulon", 0.5, 0.3 + 2.5 * e$weight / wmax),
-                edge.color = ifelse(e$kind == "regulon", "tomato", "grey70"),
-                edge.lty = ifelse(e$kind == "regulon", "dashed", "solid"))
+                edge.size = ifelse(e$kind == "regulon only", 0.5, 0.3 + 2.5 * e$weight / wmax),
+                edge.color = unname(edge_cols[e$kind]),
+                edge.lty = ifelse(e$kind == "regulon only", "dashed", "solid"))
     d <- p$data
     lab <- d[d$label != tf, ]
     is_tf <- lab$label %in% all_tfs
@@ -100,12 +113,16 @@ plot_match <- function(mt, genes, edges, targets, c1) {
         labs(title = sprintf("%s(+) regulon vs. co-expression module %s", tf, mt$module),
              subtitle = sprintf(paste0("%d of %d module genes are consensus targets (regulon: %d genes in network); ",
                                        "overlap p = %.1e, FDR = %.1e; %s\nClusterONE: quality %.2f, p = %.2f; ",
-                                       "co-expression: %s, decay %d; grey edge width = mutual-rank weight"),
+                                       "co-expression: %s, decay %d; edge width = mutual-rank weight"),
                                 mt$overlap, mt$module_size, mt$regulon_size, mt$p, mt$fdr,
                                 if (tf %in% genes) paste(tf, "is in the module") else paste(tf, "itself is not in the module"),
                                 c1$Quality, c1$`P-value`, opt$center, opt$decay)) +
+        labs(caption = sprintf(paste0("Edges: grey = co-expression between module genes; green = %s co-expressed (not a consensus target);\n",
+                                      "purple = %s co-expressed and consensus target (%d); dashed red = consensus target, no co-expression edge (%d)"),
+                               tf, tf, sum(e$kind == "TF coexpression + regulon"), sum(e$kind == "regulon only"))) +
         guides(size = "none", colour = guide_legend(override.aes = list(size = 4))) +
-        theme(legend.position = "bottom", legend.title = element_blank())
+        theme(legend.position = "bottom", legend.title = element_blank(),
+              plot.caption = element_text(size = 8, hjust = 0))
 }
 
 for (cond in c("healthy", "disease")) {
