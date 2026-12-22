@@ -116,6 +116,16 @@ ClusterONE), `ggnet` (R plotting). Create with `conda env create -f envs/<name>.
    python scripts/coexpr_modules.py mr --center sample  # optional: within-donor variation only
    python scripts/coexpr_modules.py grn                 # optional: GRNBoost2 edges, no pruning
    ```
+   For a subset network from step 4, build its metacells from that run's own cells and genes, so
+   the modules and its regulons cover the same genes. A subset has far fewer cells, so lower
+   `--cells-per-metacell` to keep enough metacells for the correlations:
+   ```bash
+   python scripts/build_metacells.py --rundir bcc_ganier --conditions healthy bcc \
+       --cells-per-metacell 12 --min-cells 8
+   python scripts/coexpr_modules.py mr --wdir <wdir>/bcc_ganier --conditions healthy bcc \
+       --regulons recurrence/{cond}_consensus_regulons_long.tsv --decays 25
+   ```
+   Centring by study does nothing for a single-study subset; use `--center none` or `sample`.
 6. **Plots** (`ggnet`). All three take `--wdir` (the data directory), `--conditions` (the two
    networks, default `healthy disease`), `--outdir`, and `--help`. `--consensus` with `--rundir`
    reads the consensus regulons of any run folder, so the same scripts work on the subset networks
@@ -135,6 +145,18 @@ ClusterONE), `ggnet` (R plotting). Create with `conda env create -f envs/<name>.
    Rscript R/plot_regulon_modules.R --wdir <wdir>                   # study-centred MR, decay 25
    Rscript R/plot_regulon_modules.R --wdir <wdir> --center none     # uncentred, to compare
    Rscript R/plot_regulon_modules.R --wdir <wdir> --center study --decay 5 --top 3
+   ```
+   For a subset run whose co-expression lives in its own folder, add `--coexpr-dir`; to match a
+   subset's regulons against a *different* condition's co-expression run (e.g. before that subset
+   has one of its own), use `--coexpr-cond`, which takes one name or one per `--conditions`:
+   ```bash
+   # bcc regulons vs. the subset's own co-expression run
+   Rscript R/plot_regulon_modules.R --wdir <wdir> --rundir bcc_ganier \
+       --conditions healthy bcc --coexpr-dir bcc_ganier/coexpression --center none
+   # bcc regulons vs. the whole-atlas disease modules (a coherence filter, not BCC-specific:
+   # Ganier is ~2% of the disease metacells and the run is study-centred)
+   Rscript R/plot_regulon_modules.R --wdir <wdir> --rundir bcc_ganier \
+       --conditions healthy bcc --coexpr-cond healthy disease
    ```
    Options: `--center study|sample|none` (which `coexpr_modules.py mr` run to read), `--decay 5|25`,
    `--top` (modules plotted per regulon, default 2), `--fdr` (0.05), `--min-size` (smallest module

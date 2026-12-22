@@ -33,6 +33,11 @@ Run in the coexpr env (needs java for ClusterONE):
     python coexpr_modules.py mr --center study
     python coexpr_modules.py mr --center sample
     python coexpr_modules.py grn
+
+For a subset run, point --wdir at the subset folder (build_metacells.py --rundir wrote its
+metacells there) and --regulons at that run's consensus regulons:
+    python coexpr_modules.py mr --wdir <wdir>/bcc_ganier --conditions healthy bcc \\
+        --regulons recurrence/{cond}_consensus_regulons_long.tsv --decays 25
 """
 import argparse
 import glob
@@ -198,6 +203,9 @@ def main():
                    help="mr: per gene, subtract its mean within each study (GSE) or sample before correlating")
     p.add_argument("--min-group", type=int, default=3,
                    help="mr with --center: drop studies/samples with fewer metacells than this")
+    p.add_argument("--regulons", default="{cond}_regulons_long.tsv",
+                   help="regulons used only to annotate modules; path under --wdir, {cond} is the "
+                        "condition. For a subset run: recurrence/{cond}_consensus_regulons_long.tsv")
     a = p.parse_args()
 
     run_name = a.source if a.source == "grn" or a.center == "none" else f"{a.source}_center-{a.center}"
@@ -218,7 +226,7 @@ def main():
                 glob.glob(os.path.join(a.wdir, "multi_seed", f"{cond}_adj_seed*.tsv")))
             edges, universe = mr_edges_from_grn(adj_files, a.decays)
 
-        reg = pd.read_csv(os.path.join(a.wdir, f"{cond}_regulons_long.tsv"), sep="\t")
+        reg = pd.read_csv(os.path.join(a.wdir, a.regulons.format(cond=cond)), sep="\t")
         regulons = reg.groupby("TF")["target"].apply(list).to_dict()
 
         for d in a.decays:

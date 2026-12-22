@@ -16,6 +16,14 @@ Output in <wdir>/coexpression/:
 
 Run in the pyscenic env:
     python build_metacells.py
+
+Subset networks (--rundir): instead of deriving healthy/lesional-disease cells from the
+AnnData, take each condition's cells and genes from the subset run that multi_seed_grn.py
+wrote, so the modules match that run's regulons exactly. Output goes to
+<wdir>/<rundir>/coexpression/. A subset has far fewer cells, so use a smaller
+--cells-per-metacell to keep enough metacells for the correlations:
+    python build_metacells.py --rundir bcc_ganier --conditions healthy bcc \
+        --cells-per-metacell 12 --min-cells 8
 """
 import argparse
 import os
@@ -38,11 +46,16 @@ SEED = 777
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--wdir", default="/w5home/bmoore/sequencing/MSpurgeon/skin_disease_atlas")
+    p.add_argument("--conditions", nargs="+", default=["healthy", "disease"])
+    p.add_argument("--rundir", help="subset run folder under --wdir holding <cond>_grn_cells.txt "
+                                    "(and optionally <cond>_grn_genes.txt); output goes to "
+                                    "<rundir>/coexpression/")
     p.add_argument("--cells-per-metacell", type=int, default=30)
     p.add_argument("--min-cells", type=int, default=15)
     p.add_argument("--chunk", type=int, default=20000)
     a = p.parse_args()
-    outdir = os.path.join(a.wdir, "coexpression")
+    rundir = os.path.join(a.wdir, a.rundir) if a.rundir else a.wdir
+    outdir = os.path.join(rundir, "coexpression")
     os.makedirs(outdir, exist_ok=True)
     h5 = os.path.join(a.wdir, "adata_webportal.h5ad")
 
@@ -50,13 +63,34 @@ def main():
     adata = ad.read_h5ad(h5, backed="r")
     obs = adata.obs
     scvi = np.asarray(adata.obsm["X_scvi"])
-    gene_names = pd.read_csv(os.path.join(a.wdir, "grn_genes.txt"), header=None)[0].tolist()
+
+    # genes: the subset run's own list per condition when there is one, else grn_genes.txt
+    def gene_list(cond_name):
+        f = os.path.join(rundir, f"{cond_name}_grn_genes.txt")
+        if not (a.rundir and os.path.exists(f)):
+            f = os.path.join(a.wdir, "grn_genes.txt")
+        return pd.read_csv(f, header=None)[0].tolist()
+
+    genes_of = {c: gene_list(c) for c in a.conditions}
+    gene_names = sorted(set().union(*genes_of.values()))  # counts are summed over the union
     gene_idx = adata.var_names.get_indexer(gene_names)
     assert (gene_idx >= 0).all()
+    gene_pos = {g: i for i, g in enumerate(gene_names)}
 
-    status, lesion = obs["Patient_status"], obs["lesional_vs_nonlesional"]
-    cond = pd.Series(np.select([status == "Healthy", (status != "Healthy") & (lesion == "Lesional")],
-                               ["healthy", "disease"], default=""), index=obs.index)
+    if a.rundir:
+        # take each condition's cells from the subset run, so they match its regulons exactly
+        cond = pd.Series("", index=obs.index)
+        for c in a.conditions:
+            cells = pd.read_csv(os.path.join(rundir, f"{c}_grn_cells.txt"), header=None)[0]
+            missing = len(cells) - obs.index.isin(cells).sum()
+            assert missing == 0, f"{c}: {missing} cells not in the AnnData"
+            cond[obs.index.isin(cells)] = c
+    else:
+        status, lesion = obs["Patient_status"], obs["lesional_vs_nonlesional"]
+        cond = pd.Series(np.select([status == "Healthy",
+                                    (status != "Healthy") & (lesion == "Lesional")],
+                                   ["healthy", "disease"], default=""), index=obs.index)
+        cond[~cond.isin(a.conditions)] = ""
     keep = (cond != "") & obs[CELLTYPE_COL].notna()
     meta = pd.DataFrame({"condition": cond[keep],
                          "GSE": obs.loc[keep, "GSE"].astype(str),
@@ -104,7 +138,8 @@ def main():
 
     logexp = np.log1p(sums / libsize[:, None] * 1e4)
     for c, g in mcs.groupby("condition"):
-        mat = pd.DataFrame(logexp[g.index].T, index=gene_names, columns=g["metacell"])
+        cols = [gene_pos[x] for x in genes_of[c]]  # back to this condition's own gene list
+        mat = pd.DataFrame(logexp[np.ix_(g.index, cols)].T, index=genes_of[c], columns=g["metacell"])
         mat.index.name = "gene"
         mat.to_csv(os.path.join(outdir, f"{c}_metacells.matrix"), sep="\t", float_format="%.4f")
         g.to_csv(os.path.join(outdir, f"{c}_metacells_meta.csv"), index=False)
