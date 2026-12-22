@@ -31,6 +31,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import seaborn as sns  # noqa: E402
 
+from compare_regulons_by_celltype import CBAR_W, CHAR_W  # noqa: E402
+
 COLOR = {"all": "delta_all", "within": "delta_within", "adjusted": "coef_adjusted"}
 LABEL = {"all": "all samples", "within": "within-study", "adjusted": "study-adjusted"}
 
@@ -76,18 +78,24 @@ def plot(m, color, fdr, path, title):
             elif pd.notna(n.iat[i, k]) and n.iat[i, k] > 0:
                 annot[i, k] = "*" * int(n.iat[i, k])
     lim = np.nanmax(np.abs(val.values))
-    fig, ax = plt.subplots(figsize=(2.5 + 0.75 * val.shape[1], 2.8 + 0.3 * val.shape[0]))
+    xrot = 45
+    ylab = CHAR_W * max((len(str(i)) for i in val.index), default=0)
+    xlab = CHAR_W * max((len(str(c)) for c in val.columns), default=0) * np.sin(np.radians(xrot))
+    fig, ax = plt.subplots(figsize=(2.5 + 0.75 * val.shape[1] + ylab + CBAR_W,
+                                    2.8 + 0.3 * val.shape[0] + xlab))
     ax.set_facecolor("0.85")  # not tested
     sns.heatmap(val, cmap="RdBu_r", center=0, vmin=-lim, vmax=lim, annot=annot, fmt="",
                 annot_kws={"fontsize": 9, "fontweight": "bold"}, linewidths=0.4, linecolor="white",
                 cbar_kws={"label": f"mean AUC, disease - healthy ({LABEL[color]})"}, ax=ax)
     ax.set_title(title, fontsize=10)
     ax.set_xlabel(""); ax.set_ylabel("")
+    plt.setp(ax.get_xticklabels(), rotation=xrot, ha="right", rotation_mode="anchor")
+    plt.setp(ax.get_yticklabels(), rotation=0)
     fig.text(0.01, 0.005, f"* / ** / *** = FDR < {fdr} in 1 / 2 / 3 tests (all samples, within-study, "
              "study-adjusted), same direction; x = a significant test in the opposite direction; "
              "grey = not tested", fontsize=7)
     fig.tight_layout(rect=(0, 0.03, 1, 1))
-    fig.savefig(path); plt.close(fig)
+    fig.savefig(path, bbox_inches="tight"); plt.close(fig)
 
 
 def main():

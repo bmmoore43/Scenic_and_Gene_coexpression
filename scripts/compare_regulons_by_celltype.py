@@ -260,6 +260,28 @@ def balanced_subsample(meta, n, seed):
 
 
 # ----------------------------------------------------------------------------- plots
+CHAR_W = 0.075  # approximate width of one character, inches, at the default font size
+CBAR_W = 1.9    # colour bar plus its label
+
+
+def heatmap_figsize(m, cbar_label="", xrot=45):
+    """Figure size that leaves room for the tick labels, the colour bar and the title.
+    x labels are rotated by xrot degrees, so they cost sin(xrot) of their length in height.
+    The colour bar label runs vertically, so the figure must be at least as tall as it is long,
+    or it is clipped however tight the saved bounding box is."""
+    ylab = CHAR_W * max((len(str(i)) for i in m.index), default=0)
+    xlab = CHAR_W * max((len(str(c)) for c in m.columns), default=0) * np.sin(np.radians(xrot))
+    h = max(2 + 0.22 * m.shape[0] + xlab, CHAR_W * len(cbar_label) + xlab + 1)
+    return (1 + 0.6 * m.shape[1] + ylab + CBAR_W, h)
+
+
+def finish_heatmap(fig, ax, xrot=45):
+    ax.set_xlabel(""); ax.set_ylabel("")
+    plt.setp(ax.get_xticklabels(), rotation=xrot, ha="right", rotation_mode="anchor")
+    plt.setp(ax.get_yticklabels(), rotation=0)
+    fig.tight_layout()
+
+
 def plot_delta_heatmap(res, fdr, pdf):
     delta = res.pivot(index="regulon", columns="celltype", values="delta_auc")
     sig = res.pivot(index="regulon", columns="celltype", values="fdr").reindex_like(delta)
@@ -267,21 +289,23 @@ def plot_delta_heatmap(res, fdr, pdf):
     delta, sig = delta.loc[order], sig.loc[order]
     annot = np.where(sig < fdr, "*", "")
     lim = np.nanmax(np.abs(delta.values))
-    fig, ax = plt.subplots(figsize=(1 + 0.6 * delta.shape[1], 2 + 0.22 * delta.shape[0]))
+    cbar_label = "mean AUC, disease - healthy"
+    fig, ax = plt.subplots(figsize=heatmap_figsize(delta, cbar_label))
     sns.heatmap(delta, cmap="RdBu_r", center=0, vmin=-lim, vmax=lim, annot=annot, fmt="",
-                cbar_kws={"label": "mean AUC, disease - healthy (sample level)"}, ax=ax)
-    ax.set_title(f"Regulon activity change per cell type (* FDR < {fdr})")
-    ax.set_xlabel(""); ax.set_ylabel("")
-    fig.tight_layout(); pdf.savefig(fig); plt.close(fig)
+                cbar_kws={"label": cbar_label}, ax=ax)
+    ax.set_title(f"Regulon activity change per cell type, sample level (* FDR < {fdr})")
+    finish_heatmap(fig, ax)
+    pdf.savefig(fig, bbox_inches="tight"); plt.close(fig)
 
 
 def plot_rss(rss, title, pdf, center=None):
     rss = rss.T  # regulon x cell type
-    fig, ax = plt.subplots(figsize=(1 + 0.6 * rss.shape[1], 2 + 0.22 * rss.shape[0]))
+    fig, ax = plt.subplots(figsize=heatmap_figsize(rss, "RSS"))
     kw = dict(cmap="RdBu_r", center=0) if center is not None else dict(cmap="viridis")
-    sns.heatmap(rss, ax=ax, **kw)
-    ax.set_title(title); ax.set_xlabel(""); ax.set_ylabel("")
-    fig.tight_layout(); pdf.savefig(fig); plt.close(fig)
+    sns.heatmap(rss, ax=ax, cbar_kws={"label": "RSS"}, **kw)
+    ax.set_title(title)
+    finish_heatmap(fig, ax)
+    pdf.savefig(fig, bbox_inches="tight"); plt.close(fig)
 
 
 def plot_top_hits(pb, res, pdf, n=12):
@@ -298,7 +322,7 @@ def plot_top_hits(pb, res, pdf, n=12):
         ax.set_xlabel(""); ax.set_ylabel("mean AUC per sample")
     for ax in axes.flat[len(top):]:
         ax.axis("off")
-    fig.tight_layout(); pdf.savefig(fig); plt.close(fig)
+    fig.tight_layout(); pdf.savefig(fig, bbox_inches="tight"); plt.close(fig)
 
 
 # ----------------------------------------------------------------------------- main
