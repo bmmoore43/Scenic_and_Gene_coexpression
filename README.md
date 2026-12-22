@@ -26,7 +26,10 @@ scripts/
   combine_regulon_tests.py          one heatmap/table of the three healthy vs disease tests per regulon x
                                     cell type
   export_regulons.py                regulon .pkl -> long TSV, summary TSV, GMT
-  multi_seed_grn.py                 repeat GRNBoost2 + pruning with new seeds (recurrence analysis)
+  export_decoupler_network.py       regulons -> source/target/weight TSV for decoupleR (bulk RNA-seq)
+  multi_seed_grn.py                 repeat GRNBoost2 + pruning with new seeds (recurrence analysis);
+                                    subset mode builds a network from one study / disease, with
+                                    healthy cells matched on cell-type composition
   regulon_recurrence.py             count how often each regulon and target recurs across runs;
                                     writes consensus regulons (.pkl, long TSV, GMT)
   build_metacells.py                kNN/k-means metacells in scVI space, per sample x cell type
@@ -80,6 +83,30 @@ ClusterONE), `ggnet` (R plotting). Create with `conda env create -f envs/<name>.
    After step 6's `plot_regulon_modules.R`, `--regulons matched` scores each consensus regulon cut to
    the TF plus its targets in the best-matching co-expression modules (`--match-run study_d025`,
    `--match-top 2`); regulons with no matching module are left out.
+
+   **Subset networks.** To build a network for one study or disease instead of all cells, use the
+   subset options. The healthy comparison is drawn to match the subset's per-cell-type counts, so
+   both networks see the same composition and the same number of cells:
+   ```bash
+   python scripts/multi_seed_grn.py --outdir bcc_ganier --condition bcc \
+       --study Ganier --status BCC --seeds 777 101 102 103 104 105
+   python scripts/multi_seed_grn.py --outdir bcc_ganier --condition healthy \
+       --study Ganier --status Healthy --match-to bcc --seeds 777 101 102 103 104 105
+   python scripts/regulon_recurrence.py --rundir bcc_ganier --conditions healthy bcc
+   ```
+   Cells are one fixed draw per run, so the seeds measure GRNBoost2 stochasticity only. Below a few
+   thousand cells the draw matters as much as the seed: rerun with another `--subsample-seed` into a
+   different `--outdir` to check how much of the consensus is draw-dependent.
+
+   **Scoring the regulons on bulk RNA-seq.** `export_decoupler_network.py` writes consensus or
+   matched regulons as a `source`/`target`/`weight` TSV for
+   [decoupleR](https://saezlab.github.io/decoupleR/), which scores a known network against DESeq2
+   contrasts (no network inference, so it works with few replicates):
+   ```bash
+   python scripts/export_decoupler_network.py --condition disease --regulons matched \
+       --match-run study_d025
+   ```
+   Run it with `decoupler.R` in [stewart-lab/seqtools](https://github.com/stewart-lab/seqtools).
 5. **Co-expression modules**:
    ```bash
    python scripts/build_metacells.py               # pyscenic env

@@ -23,6 +23,9 @@ Regulons with fewer than --min-targets consensus targets are dropped.
 Run in the pyscenic env:
     python regulon_recurrence.py                 # 80%: >= 5 of 6 runs
     python regulon_recurrence.py --min-frac 0.5
+    python regulon_recurrence.py --rundir bcc_ganier --conditions healthy bcc   # subset networks
+With --rundir other than multi_seed, outputs go to <wdir>/<rundir>/recurrence/, all runs come from
+that folder, and the comparison table is <cond1>_vs_<cond2>_consensus.tsv.
 """
 import argparse
 import glob
@@ -38,9 +41,10 @@ warnings.filterwarnings("ignore", category=UserWarning)
 from ctxcore.genesig import Regulon  # noqa: E402
 
 
-def load_runs(wdir, cond):
-    files = {"777": os.path.join(wdir, f"{cond}_regulons_tracks.pkl")}
-    for f in sorted(glob.glob(os.path.join(wdir, "multi_seed", f"{cond}_regulons_seed*.pkl"))):
+def load_runs(wdir, cond, rundir="multi_seed"):
+    files = {"777": os.path.join(wdir, f"{cond}_regulons_tracks.pkl")} if rundir == "multi_seed" else {}
+    # seed runs may sit in a subfolder of rundir (e.g. multi_seed/seed_runs/)
+    for f in sorted(glob.glob(os.path.join(wdir, rundir, "**", f"{cond}_regulons_seed*.pkl"), recursive=True)):
         files[re.search(r"seed(\d+)\.pkl$", f).group(1)] = f
     runs = {}
     for seed, f in files.items():
@@ -108,13 +112,16 @@ def main():
     p.add_argument("--wdir", default="/w5home/bmoore/sequencing/MSpurgeon/skin_disease_atlas")
     p.add_argument("--min-frac", type=float, default=0.8)
     p.add_argument("--min-targets", type=int, default=10)
+    p.add_argument("--rundir", default="multi_seed", help="folder with the seed runs, relative to --wdir")
+    p.add_argument("--conditions", nargs=2, default=["healthy", "disease"])
     a = p.parse_args()
-    outdir = os.path.join(a.wdir, "multi_seed", "recurrence")
+    outdir = os.path.join(a.wdir, a.rundir, "recurrence")
     os.makedirs(outdir, exist_ok=True)
+    c1, c2 = a.conditions
 
     consensus = {}
-    for cond in ["healthy", "disease"]:
-        runs = load_runs(a.wdir, cond)
+    for cond in a.conditions:
+        runs = load_runs(a.wdir, cond, a.rundir)
         reg, tg, need = recurrence(runs, a.min_frac, a.min_targets)
         stem = os.path.join(outdir, cond)
         reg.to_csv(stem + "_regulon_recurrence.tsv", sep="\t")
@@ -125,21 +132,22 @@ def main():
               f"{(reg.n_runs >= need).sum()} in >= {need} runs; {reg.consensus.sum()} consensus regulons "
               f"(>= {a.min_targets} targets in >= {need} runs)")
 
-    # healthy vs disease consensus
+    # consensus regulons of the two conditions compared
     rows = []
-    for tf in sorted(set(consensus["healthy"]) | set(consensus["disease"])):
-        h, d = consensus["healthy"].get(tf, set()), consensus["disease"].get(tf, set())
+    for tf in sorted(set(consensus[c1]) | set(consensus[c2])):
+        h, d = consensus[c1].get(tf, set()), consensus[c2].get(tf, set())
         h.discard(tf); d.discard(tf)
-        rows.append(dict(TF=tf, in_healthy=bool(h), in_disease=bool(d), n_healthy=len(h), n_disease=len(d),
-                         n_shared=len(h & d), jaccard=len(h & d) / len(h | d) if h | d else np.nan,
-                         healthy_only_targets=",".join(sorted(h - d)),
-                         disease_only_targets=",".join(sorted(d - h)),
-                         shared_targets=",".join(sorted(h & d))))
-    cmp = pd.DataFrame(rows)
-    cmp.to_csv(os.path.join(outdir, "healthy_vs_disease_consensus.tsv"), sep="\t", index=False)
-    both = cmp[cmp.in_healthy & cmp.in_disease]
-    print(f"consensus regulons: {len(both)} in both, {(cmp.in_healthy & ~cmp.in_disease).sum()} healthy only, "
-          f"{(~cmp.in_healthy & cmp.in_disease).sum()} disease only; outputs in {outdir}")
+        rows.append({"TF": tf, f"in_{c1}": bool(h), f"in_{c2}": bool(d), f"n_{c1}": len(h), f"n_{c2}": len(d),
+                     "n_shared": len(h & d), "jaccard": len(h & d) / len(h | d) if h | d else np.nan,
+                     f"{c1}_only_targets": ",".join(sorted(h - d)),
+                     f"{c2}_only_targets": ",".join(sorted(d - h)),
+                     "shared_targets": ",".join(sorted(h & d))})
+    cmp = pd.DataFrame(rows, columns=["TF", f"in_{c1}", f"in_{c2}", f"n_{c1}", f"n_{c2}", "n_shared", "jaccard",
+                                      f"{c1}_only_targets", f"{c2}_only_targets", "shared_targets"])
+    cmp.to_csv(os.path.join(outdir, f"{c1}_vs_{c2}_consensus.tsv"), sep="\t", index=False)
+    i1, i2 = cmp[f"in_{c1}"].astype(bool), cmp[f"in_{c2}"].astype(bool)
+    print(f"consensus regulons: {(i1 & i2).sum()} in both, {(i1 & ~i2).sum()} {c1} only, "
+          f"{(~i1 & i2).sum()} {c2} only; outputs in {outdir}")
 
 
 if __name__ == "__main__":
