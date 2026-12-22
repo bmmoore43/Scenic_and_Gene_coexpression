@@ -40,12 +40,13 @@ parse_opts <- function(defaults, flags = character(0), usage = "") {
         if (!key %in% names(defaults)) {
             stop("unknown option --", key, "\n", usage, call. = FALSE)
         }
-        # take every value up to the next --option (more than one only for vector defaults)
+        # take every value up to the next --option; only a vector default takes more than one
+        # (a zero-length default, e.g. character(0), means "unset vector" and also takes many)
         j <- i + 1L
         while (j <= length(args) && !startsWith(args[j], "--")) j <- j + 1L
         vals <- args[seq.int(i + 1L, length.out = j - i - 1L)]
         if (length(vals) == 0) stop("--", key, " needs a value", call. = FALSE)
-        if (length(vals) > 1 && length(defaults[[key]]) <= 1) {
+        if (length(vals) > 1 && length(defaults[[key]]) == 1) {
             stop("--", key, " takes one value, got: ", paste(vals, collapse = " "), call. = FALSE)
         }
         opt[[key]] <- if (is.numeric(defaults[[key]])) as.numeric(vals) else vals

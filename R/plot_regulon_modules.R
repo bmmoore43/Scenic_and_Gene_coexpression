@@ -43,6 +43,10 @@ usage <- "Usage: Rscript plot_regulon_modules.R [options]
   --min-size N       smallest ClusterONE module considered [default 5]
   --min-overlap N    fewest shared genes for a match [default 3]
   --coexpr-dir DIR   co-expression runs under --wdir [default coexpression]
+  --coexpr-cond C    co-expression condition name(s) to match against, if they differ from
+                     --conditions: one name for all, or one per condition. Use this when a
+                     subset network has no co-expression run of its own, e.g.
+                     --rundir bcc_ganier --conditions healthy bcc --coexpr-cond healthy disease
   --tf-list FILE     TF list used to label TFs [default ../resources/allTFs_hg38.txt]
   --outdir DIR       where to write [default <wdir>/<rundir>/recurrence/plots]"
 
@@ -50,7 +54,7 @@ opt <- parse_opts(list(
     wdir = "/w5home/bmoore/sequencing/MSpurgeon/skin_disease_atlas",
     conditions = c("healthy", "disease"), rundir = "multi_seed",
     center = "study", decay = 25, top = 2, fdr = 0.05, `min-size` = 5, `min-overlap` = 3,
-    `coexpr-dir` = "coexpression",
+    `coexpr-dir` = "coexpression", `coexpr-cond` = character(0),
     `tf-list` = file.path(script_dir(), "..", "resources", "allTFs_hg38.txt"),
     outdir = ""
 ), usage = usage)
@@ -59,6 +63,13 @@ wdir <- opt$wdir
 tf_file <- opt$`tf-list`
 if (!nzchar(opt$outdir)) opt$outdir <- file.path(wdir, opt$rundir, "recurrence", "plots")
 run <- if (opt$center == "none") "mr" else paste0("mr_center-", opt$center)
+# which co-expression run each condition is matched against
+cx <- if (!length(opt$`coexpr-cond`)) opt$conditions else
+      if (length(opt$`coexpr-cond`) == 1) rep(opt$`coexpr-cond`, length(opt$conditions)) else
+      opt$`coexpr-cond`
+if (length(cx) != length(opt$conditions))
+    stop("--coexpr-cond needs one name, or one per --conditions", call. = FALSE)
+names(cx) <- opt$conditions
 all_tfs <- readLines(tf_file)
 dir.create(opt$outdir, showWarnings = FALSE, recursive = TRUE)
 tag <- sprintf("%s_d%03d", opt$center, as.integer(opt$decay))
@@ -144,12 +155,14 @@ plot_match <- function(mt, genes, edges, targets, c1) {
 }
 
 for (cond in opt$conditions) {
-    stem <- file.path(wdir, opt$`coexpr-dir`, run, sprintf("%s_%s_d%03d", cond, run, opt$decay))
+    cxc <- cx[[cond]]
+    if (cxc != cond) message(sprintf("%s regulons matched against the %s co-expression run", cond, cxc))
+    stem <- file.path(wdir, opt$`coexpr-dir`, run, sprintf("%s_%s_d%03d", cxc, run, opt$decay))
     if (!file.exists(paste0(stem, ".abc"))) stop("no such file: ", paste0(stem, ".abc"), call. = FALSE)
     edges <- read_tsv(paste0(stem, ".abc"), col_names = c("a", "b", "weight"), show_col_types = FALSE)
     c1 <- read_csv(paste0(stem, ".modules.csv"), show_col_types = FALSE) |>
         filter(Size >= opt$`min-size`) |>
-        mutate(module = sprintf("%s_N%03dM%05d", toupper(substr(cond, 1, 1)), as.integer(opt$decay), Cluster))
+        mutate(module = sprintf("%s_N%03dM%05d", toupper(substr(cxc, 1, 1)), as.integer(opt$decay), Cluster))
     modules <- setNames(strsplit(c1$Members, " "), c1$module)
     universe <- union(edges$a, edges$b)
 
