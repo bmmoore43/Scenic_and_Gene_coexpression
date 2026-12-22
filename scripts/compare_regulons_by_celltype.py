@@ -28,6 +28,13 @@ Run in the pyscenic conda env:
     python compare_regulons_by_celltype.py --regulons matched      # consensus targets confirmed by
                                                                    # co-expression modules
 
+For a subset run (multi_seed_grn.py --outdir), --rundir points at the run folder and --sources
+names its two networks. The cells come from that run's own <src>_grn_cells.txt, so the comparison
+covers exactly the cells the networks were built on, and the AUC cache is kept in the run folder:
+    python compare_regulons_by_celltype.py --rundir bcc_ganier --sources healthy bcc \
+        --regulons matched --match-run none_d025
+Outputs still use the labels healthy / disease for the first and second network.
+
 Sample IDs: obs has no donor/sample column, so the sample is taken from the cell name
 (barcode removed, e.g. "ACGT..._GSM7157930" -> "GSM7157930") and prefixed with GSE.
 Check samples_by_study.csv in the output to confirm this parsing looks right.
@@ -56,7 +63,8 @@ warnings.filterwarnings("ignore", category=UserWarning, module="ctxcore")
 from pyscenic.aucell import aucell  # noqa: E402
 
 CELLTYPE_COL = "celltype_skinspecific_nomenclature"
-SOURCES = ["healthy", "disease"]  # networks built in the notebook
+SOURCES = ["healthy", "disease"]  # the two networks compared; set from --sources in main()
+CONDITIONS = ["healthy", "disease"]  # the condition labels in meta, whatever the networks are called
 SEED = 777
 
 
@@ -69,6 +77,15 @@ def parse_args():
                         "matched: each consensus regulon cut to the TF plus its targets that lie in its "
                         "best-matching co-expression modules (plot_regulon_modules.R); regulons with no "
                         "matching module are dropped")
+    p.add_argument("--rundir", default="multi_seed",
+                   help="run folder under --wdir holding recurrence/ (consensus regulons and module "
+                        "match tables). A subset run (e.g. bcc_ganier) also restricts the cells to "
+                        "its own <src>_grn_cells.txt, so the comparison uses exactly the cells its "
+                        "networks were built on.")
+    p.add_argument("--sources", nargs=2, default=["healthy", "disease"],
+                   metavar=("BASELINE", "CONDITION"),
+                   help="the two networks to compare, as named in the run folder, e.g. healthy bcc. "
+                        "The first is the baseline; outputs still label them healthy / disease.")
     p.add_argument("--match-run", default="study_d025",
                    help="matched: which <cond>_regulon_module_matches_<run>.tsv to use")
     p.add_argument("--match-top", type=int, default=2,
@@ -92,20 +109,28 @@ def parse_args():
 
 
 # ----------------------------------------------------------------------------- scoring
-REGULON_FILES = {"single": "{src}_regulons_tracks.pkl",
-                 "consensus": os.path.join("multi_seed", "recurrence", "{src}_consensus_regulons.pkl")}
 AUC_CACHE = {"single": "common_aucell_tracks.csv", "consensus": "consensus_aucell_tracks.csv",
              "matched": "matched_{run}_top{top}_aucell_tracks.csv"}
-MATCHES = os.path.join("multi_seed", "recurrence", "plots", "{src}_regulon_module_matches_{run}.tsv")
 
 
-def load_matched_regulons(wdir, run, top):
+def regulon_file(wdir, rundir, kind, src):
+    if kind == "single":
+        return os.path.join(wdir, f"{src}_regulons_tracks.pkl")
+    return os.path.join(wdir, rundir, "recurrence", f"{src}_consensus_regulons.pkl")
+
+
+def matches_file(wdir, rundir, src, run):
+    return os.path.join(wdir, rundir, "recurrence", "plots",
+                        f"{src}_regulon_module_matches_{run}.tsv")
+
+
+def load_matched_regulons(wdir, rundir, run, top):
     """Consensus regulons cut to the TF + the targets shared with their best-matching modules."""
     regs = []
     for src in SOURCES:
-        with open(os.path.join(wdir, REGULON_FILES["consensus"].format(src=src)), "rb") as f:
+        with open(regulon_file(wdir, rundir, "consensus", src), "rb") as f:
             cons = {r.transcription_factor: r for r in pickle.load(f)}
-        m = pd.read_csv(os.path.join(wdir, MATCHES.format(src=src, run=run)), sep="\t")
+        m = pd.read_csv(matches_file(wdir, rundir, src, run), sep="\t")
         best = m.sort_values("p").groupby("TF").head(top)
         for tf, d in best.groupby("TF"):
             keep = set(",".join(d.overlap_genes).split(",")) | {tf}
@@ -117,12 +142,12 @@ def load_matched_regulons(wdir, run, top):
     return regs
 
 
-def load_common_regulons(wdir, kind, run=None, top=None):
+def load_common_regulons(wdir, rundir, kind, run=None, top=None):
     if kind == "matched":
-        return load_matched_regulons(wdir, run, top)
+        return load_matched_regulons(wdir, rundir, run, top)
     regs = []
     for src in SOURCES:
-        with open(os.path.join(wdir, REGULON_FILES[kind].format(src=src)), "rb") as f:
+        with open(regulon_file(wdir, rundir, kind, src), "rb") as f:
             regs += [r.rename(f"{r.name}|{src}") for r in pickle.load(f)]
     return regs
 
@@ -155,13 +180,17 @@ def sample_from_cell(name):
     return re.sub(r"_\d+$", "", s)  # drop make_unique-style "_1" suffixes
 
 
-def cell_metadata(obs, cells):
+def cell_metadata(obs, cells, condition=None):
     meta = obs.loc[cells, ["GSE", "Patient_status", "lesional_vs_nonlesional", CELLTYPE_COL]].copy()
     unlabeled = meta[CELLTYPE_COL].isna()
     if unlabeled.any():  # also left out of the notebook's per-cell-type GRN subsample
         print(f"Dropping {unlabeled.sum()} cells with no {CELLTYPE_COL}")
         meta = meta[~unlabeled]
-    meta["condition"] = np.where(meta["Patient_status"] == "Healthy", "healthy", "disease")
+    if condition is not None:  # subset run: the networks' own cell lists decide
+        meta = meta[meta.index.isin(condition.index)]
+        meta["condition"] = condition.reindex(meta.index).to_numpy()
+    else:
+        meta["condition"] = np.where(meta["Patient_status"] == "Healthy", "healthy", "disease")
     meta["sample"] = meta["GSE"].astype(str) + ":" + [sample_from_cell(c) for c in meta.index]
     meta["celltype"] = meta[CELLTYPE_COL].astype(str)
     return meta[["condition", "sample", "GSE", "Patient_status", "celltype"]]
@@ -262,9 +291,9 @@ def plot_top_hits(pb, res, pdf, n=12):
     fig, axes = plt.subplots(nrow, ncol, figsize=(4 * ncol, 3.5 * nrow), squeeze=False)
     for ax, (_, r) in zip(axes.flat, top.iterrows()):
         d = pb[pb.celltype == r.celltype]
-        sns.boxplot(data=d, x="condition", y=r.regulon, order=SOURCES, ax=ax,
+        sns.boxplot(data=d, x="condition", y=r.regulon, order=CONDITIONS, ax=ax,
                     showfliers=False, color="lightgrey")
-        sns.stripplot(data=d, x="condition", y=r.regulon, order=SOURCES, ax=ax, size=3)
+        sns.stripplot(data=d, x="condition", y=r.regulon, order=CONDITIONS, ax=ax, size=3)
         ax.set_title(f"{r.regulon}\n{r.celltype}\nFDR={r.fdr:.2g}", fontsize=8)
         ax.set_xlabel(""); ax.set_ylabel("mean AUC per sample")
     for ax in axes.flat[len(top):]:
@@ -274,7 +303,9 @@ def plot_top_hits(pb, res, pdf, n=12):
 
 # ----------------------------------------------------------------------------- main
 def main():
+    global SOURCES
     a = parse_args()
+    SOURCES = list(a.sources)
     tag = {"single": "", "consensus": "consensus_", "matched": f"matched_{a.match_run}_"}[a.regulons]
     outdir = a.outdir or os.path.join(a.wdir, f"regulon_celltype_compare_{tag}{time.strftime('%Y%m%d_%H%M%S')}")
     os.makedirs(outdir, exist_ok=True)
@@ -283,22 +314,40 @@ def main():
     adata = ad.read_h5ad(os.path.join(a.wdir, a.adata), backed="r")
     obs = adata.obs
     status, lesion = obs["Patient_status"], obs["lesional_vs_nonlesional"]
-    # same cell definitions as the notebook; the AUC cache always covers all of these
-    keep = ((status == "Healthy") | ((status != "Healthy") & (lesion == "Lesional"))).to_numpy()
 
-    auc_cache = os.path.join(a.wdir, AUC_CACHE[a.regulons].format(run=a.match_run, top=a.match_top))
+    # A subset run carries the cells each of its networks was built on. Use those, so the
+    # comparison covers exactly those cells and the condition comes from the lists, not from
+    # Patient_status (the second network may be one disease, or any other subset).
+    cell_lists = [os.path.join(a.wdir, a.rundir, f"{src}_grn_cells.txt") for src in SOURCES]
+    subset = all(os.path.exists(f) for f in cell_lists)
+    condition = None
+    if subset:
+        parts = []
+        for src, f, lab in zip(SOURCES, cell_lists, ["healthy", "disease"]):
+            cells = pd.read_csv(f, header=None)[0]
+            parts.append(pd.Series(lab, index=cells))
+            print(f"  {a.rundir}/{src}: {len(cells)} cells -> {lab}")
+        condition = pd.concat(parts)
+        assert not condition.index.duplicated().any(), "a cell is in both networks' cell lists"
+        keep = obs.index.isin(condition.index)
+    else:
+        # same cell definitions as the notebook; the AUC cache always covers all of these
+        keep = ((status == "Healthy") | ((status != "Healthy") & (lesion == "Lesional"))).to_numpy()
+
+    cache_dir = os.path.join(a.wdir, a.rundir) if subset else a.wdir
+    auc_cache = os.path.join(cache_dir, AUC_CACHE[a.regulons].format(run=a.match_run, top=a.match_top))
     if os.path.exists(auc_cache):
         print(f"Using cached AUC: {auc_cache}")
         auc = pd.read_csv(auc_cache, index_col=0)
     else:
-        regs = load_common_regulons(a.wdir, a.regulons, a.match_run, a.match_top)
+        regs = load_common_regulons(a.wdir, a.rundir, a.regulons, a.match_run, a.match_top)
         gene_names = pd.read_csv(os.path.join(a.wdir, "grn_genes.txt"), header=None)[0].tolist()
         print(f"Scoring {keep.sum()} cells with {len(regs)} regulons ...", flush=True)
         auc = score_common_regulons(adata, keep, gene_names, regs, a.chunk, a.num_workers)
         auc.to_csv(auc_cache)
         print(f"Saved {auc_cache}")
 
-    meta = cell_metadata(obs, auc.index)
+    meta = cell_metadata(obs, auc.index, condition)
     if a.disease:
         bad = set(a.disease) - set(meta["Patient_status"])
         assert not bad, f"unknown --disease value(s): {bad}"
@@ -333,7 +382,7 @@ def main():
 
     print("RSS ...", flush=True)
     rss = {}
-    for cond in SOURCES:
+    for cond in CONDITIONS:
         m = meta[meta.condition == cond]
         cells = balanced_subsample(m, a.rss_cells_per_type, SEED)
         rss[cond] = rss_by_celltype(auc.loc[cells], m.loc[cells, "celltype"])
