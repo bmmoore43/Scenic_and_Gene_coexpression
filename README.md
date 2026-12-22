@@ -36,6 +36,7 @@ scripts/
   coexpr_modules.py                 MR edges (metacell Pearson, or GRNBoost2 importance) -> ClusterONE
                                     modules, annotated with TFs and best-matching SCENIC regulon
 R/
+  common_args.R                     option parsing shared by the three plotting scripts
   plot_regulon_ggnet.R              whole-network plots per condition; regulon TFs coloured by whether
                                     they are found in both networks or one
   plot_regulons_individual.R        one page per regulon, all targets labelled, TF targets coloured,
@@ -115,20 +116,25 @@ ClusterONE), `ggnet` (R plotting). Create with `conda env create -f envs/<name>.
    python scripts/coexpr_modules.py mr --center sample  # optional: within-donor variation only
    python scripts/coexpr_modules.py grn                 # optional: GRNBoost2 edges, no pruning
    ```
-6. **Plots** (`ggnet`). `plot_regulon_ggnet.R` and `plot_regulons_individual.R` write their PDFs
-   to the current directory, so run them from where you want the output:
+6. **Plots** (`ggnet`). All three take `--wdir` (the data directory), `--conditions` (the two
+   networks, default `healthy disease`), `--outdir`, and `--help`. `--consensus` with `--rundir`
+   reads the consensus regulons of any run folder, so the same scripts work on the subset networks
+   from step 4. An unknown option is an error, not ignored.
    ```bash
-   cd <wdir>/multi_seed/recurrence/plots
-   Rscript <repo>/R/plot_regulon_ggnet.R                       # whole networks, single run
-   Rscript <repo>/R/plot_regulons_individual.R [top_n] [TF ...] # one page per regulon, single run
-   Rscript <repo>/R/plot_regulons_individual.R --consensus     # same, consensus regulons
+   Rscript R/plot_regulon_ggnet.R --wdir <wdir>                 # whole networks, single run
+   Rscript R/plot_regulons_individual.R --wdir <wdir> --top 60  # one page per regulon
+   Rscript R/plot_regulons_individual.R --wdir <wdir> --top 0 --tfs STAT1 CREB3L1
+   Rscript R/plot_regulons_individual.R --wdir <wdir> --consensus
+   # a subset run from step 4:
+   Rscript R/plot_regulons_individual.R --wdir <wdir> --consensus \
+       --rundir bcc_ganier --conditions healthy bcc
    ```
    `plot_regulon_modules.R` needs steps 4 and 5 and writes to
-   `<wdir>/multi_seed/recurrence/plots/` (change with `--outdir`):
+   `<wdir>/<rundir>/recurrence/plots/` (change with `--outdir`):
    ```bash
-   Rscript R/plot_regulon_modules.R                    # study-centred MR, decay 25 (default)
-   Rscript R/plot_regulon_modules.R --center none      # uncentred, to compare
-   Rscript R/plot_regulon_modules.R --center study --decay 5 --top 3
+   Rscript R/plot_regulon_modules.R --wdir <wdir>                   # study-centred MR, decay 25
+   Rscript R/plot_regulon_modules.R --wdir <wdir> --center none     # uncentred, to compare
+   Rscript R/plot_regulon_modules.R --wdir <wdir> --center study --decay 5 --top 3
    ```
    Options: `--center study|sample|none` (which `coexpr_modules.py mr` run to read), `--decay 5|25`,
    `--top` (modules plotted per regulon, default 2), `--fdr` (0.05), `--min-size` (smallest module

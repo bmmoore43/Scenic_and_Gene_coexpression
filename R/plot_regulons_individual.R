@@ -6,26 +6,53 @@
 # or the centre TF itself when the two regulate each other).
 #
 # Usage (ggnet env):
-#   Rscript plot_regulons_individual.R                      # healthy + disease, top 40 targets
-#   Rscript plot_regulons_individual.R 60                   # top 60 targets per regulon
-#   Rscript plot_regulons_individual.R 0 STAT1 CREB3L1      # all targets, only these TFs
-#   Rscript plot_regulons_individual.R --consensus          # consensus regulons (multi_seed/recurrence/)
-# Output: <name>_regulons_individual.pdf in the working directory, one page per regulon.
+#   Rscript plot_regulons_individual.R --wdir /path/to/data            # top 40 targets
+#   Rscript plot_regulons_individual.R --wdir DIR --top 60             # top 60 targets per regulon
+#   Rscript plot_regulons_individual.R --wdir DIR --top 0 --tfs STAT1 CREB3L1   # all targets, these TFs
+#   Rscript plot_regulons_individual.R --wdir DIR --consensus          # consensus regulons
+#   Rscript plot_regulons_individual.R --wdir DIR --consensus --rundir bcc_ganier --conditions healthy bcc
+# The old positional form (`plot_regulons_individual.R 60 STAT1`) still works.
+# Output: <cond>_regulons_individual.pdf in --outdir (default: the working directory).
 
 suppressMessages({
     library(GGally); library(network); library(sna)
     library(ggplot2); library(dplyr); library(readr)
 })
+source(file.path(dirname(normalizePath(sub("^--file=", "",
+    grep("^--file=", commandArgs(), value = TRUE)[1]))), "common_args.R"))
 
-wdir    <- "/w5home/bmoore/sequencing/MSpurgeon/skin_disease_atlas"
-script_dir <- dirname(normalizePath(sub("^--file=", "", grep("^--file=", commandArgs(), value = TRUE)[1])))
-tf_file <- file.path(script_dir, "..", "resources", "allTFs_hg38.txt") # same list GRNBoost2 used
-args    <- commandArgs(trailingOnly = TRUE)
-consensus <- "--consensus" %in% args   # consensus regulons from regulon_recurrence.py
-args    <- setdiff(args, "--consensus")
-top_n   <- if (length(args) >= 1) as.integer(args[1]) else 40     # 0 = all targets
-only_tf <- if (length(args) >= 2) args[-1] else NULL
-top_sub <- 25   # targets shown per satellite regulon (0 = all)
+usage <- "Usage: Rscript plot_regulons_individual.R [options] [top] [TF ...]
+  --wdir DIR         data directory [default /w5home/bmoore/sequencing/MSpurgeon/skin_disease_atlas]
+  --conditions A B   networks to plot [default healthy disease]
+  --consensus        use consensus regulons from <rundir>/recurrence/ instead of the single run
+  --rundir DIR       with --consensus: run folder under --wdir [default multi_seed]
+  --top N            targets per regulon, by weight; 0 = all [default 40]
+  --sub-top N        targets shown per satellite regulon; 0 = all [default 25]
+  --tfs TF ...       only these regulons [default all]
+  --tf-list FILE     TF list used to colour targets [default ../resources/allTFs_hg38.txt]
+  --outdir DIR       where to write the PDFs [default .]"
+
+opt <- parse_opts(list(
+    wdir = "/w5home/bmoore/sequencing/MSpurgeon/skin_disease_atlas",
+    conditions = c("healthy", "disease"), rundir = "multi_seed",
+    top = 40, `sub-top` = 25, tfs = character(0),
+    `tf-list` = file.path(script_dir(), "..", "resources", "allTFs_hg38.txt"),
+    outdir = "."
+), flags = "consensus", usage = usage)
+
+# backwards compatibility: `... 60 STAT1 CREB3L1` = --top 60 --tfs STAT1 CREB3L1
+if (length(opt$positional)) {
+    opt$top <- as.numeric(opt$positional[1])
+    if (length(opt$positional) > 1) opt$tfs <- opt$positional[-1]
+}
+
+wdir      <- opt$wdir
+tf_file   <- opt$`tf-list`
+consensus <- opt$consensus
+top_n     <- opt$top
+only_tf   <- if (length(opt$tfs)) opt$tfs else NULL
+top_sub   <- opt$`sub-top`
+dir.create(opt$outdir, showWarnings = FALSE, recursive = TRUE)
 
 all_tfs <- readLines(tf_file)
 cols <- c("regulon TF"            = "tomato",
@@ -163,16 +190,17 @@ plot_regulon <- function(e, net_edges, reg_tfs) {
               axis.text = element_blank(), axis.ticks = element_blank(), axis.title = element_blank())
 }
 
-for (name in c("healthy", "disease")) {
-    infile <- if (consensus) file.path(wdir, "multi_seed", "recurrence", paste0(name, "_consensus_regulons_long.tsv"))
+for (name in opt$conditions) {
+    infile <- if (consensus) file.path(wdir, opt$rundir, "recurrence", paste0(name, "_consensus_regulons_long.tsv"))
               else file.path(wdir, paste0(name, "_regulons_long.tsv"))
+    if (!file.exists(infile)) stop("no such file: ", infile, call. = FALSE)
     net_edges <- read_tsv(infile, show_col_types = FALSE) |>
         filter(TF != target)                    # drop the TF -> itself entry
     reg_tfs <- unique(net_edges$TF)             # TFs with their own regulon in this network
     edges <- if (is.null(only_tf)) net_edges else filter(net_edges, TF %in% only_tf)
     edges <- edges |> group_by(regulon) |> top_targets(top_n) |> ungroup()
 
-    out <- paste0(name, if (consensus) "_consensus" else "", "_regulons_individual.pdf")
+    out <- file.path(opt$outdir, paste0(name, if (consensus) "_consensus" else "", "_regulons_individual.pdf"))
     pdf(out, width = 12, height = 12)
     for (r in sort(unique(edges$regulon)))
         suppressMessages(print(plot_regulon(filter(edges, regulon == r), net_edges, reg_tfs)))

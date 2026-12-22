@@ -17,10 +17,11 @@
 # genes are co-expressed. It is shown on each page.
 #
 # Usage (ggnet env):
-#   Rscript plot_regulon_modules.R                               # study-centred, decay 25 (default)
-#   Rscript plot_regulon_modules.R --center none                 # uncentred, as a sensitivity check
-#   Rscript plot_regulon_modules.R --center sample --decay 5 --top 3
-# Output in <wdir>/multi_seed/recurrence/plots/ (change with --outdir):
+#   Rscript plot_regulon_modules.R --wdir /path/to/data          # study-centred, decay 25 (default)
+#   Rscript plot_regulon_modules.R --wdir DIR --center none      # uncentred, as a sensitivity check
+#   Rscript plot_regulon_modules.R --wdir DIR --center sample --decay 5 --top 3
+#   Rscript plot_regulon_modules.R --wdir DIR --rundir bcc_ganier --conditions healthy bcc
+# Output in <wdir>/<rundir>/recurrence/plots/ (change with --outdir):
 #   <cond>_regulon_module_matches_<center>_d<decay>.tsv   all significant regulon x module overlaps
 #   <cond>_regulon_modules_<center>_d<decay>.pdf   one page per regulon x module
 
@@ -28,19 +29,35 @@ suppressMessages({
     library(GGally); library(network); library(sna)
     library(ggplot2); library(dplyr); library(readr)
 })
+source(file.path(dirname(normalizePath(sub("^--file=", "",
+    grep("^--file=", commandArgs(), value = TRUE)[1]))), "common_args.R"))
 
-wdir <- "/w5home/bmoore/sequencing/MSpurgeon/skin_disease_atlas"
-script_dir <- dirname(normalizePath(sub("^--file=", "", grep("^--file=", commandArgs(), value = TRUE)[1])))
-tf_file <- file.path(script_dir, "..", "resources", "allTFs_hg38.txt")
+usage <- "Usage: Rscript plot_regulon_modules.R [options]
+  --wdir DIR         data directory [default /w5home/bmoore/sequencing/MSpurgeon/skin_disease_atlas]
+  --conditions A B   networks to plot [default healthy disease]
+  --rundir DIR       run folder with recurrence/ under --wdir [default multi_seed]
+  --center WHICH     co-expression centring: none, study or sample [default study]
+  --decay N          mutual-rank decay of the co-expression run [default 25]
+  --top N            modules shown per regulon [default 2]
+  --fdr P            BH FDR for a regulon x module overlap [default 0.05]
+  --min-size N       smallest ClusterONE module considered [default 5]
+  --min-overlap N    fewest shared genes for a match [default 3]
+  --coexpr-dir DIR   co-expression runs under --wdir [default coexpression]
+  --tf-list FILE     TF list used to label TFs [default ../resources/allTFs_hg38.txt]
+  --outdir DIR       where to write [default <wdir>/<rundir>/recurrence/plots]"
 
-opt <- list(center = "study", decay = 25, top = 2, fdr = 0.05, `min-size` = 5, `min-overlap` = 3,
-            outdir = file.path(wdir, "multi_seed", "recurrence", "plots"))
-args <- commandArgs(trailingOnly = TRUE)
-for (i in seq_len(length(args) / 2) * 2 - 1) {
-    key <- sub("^--", "", args[i])
-    stopifnot(key %in% names(opt))
-    opt[[key]] <- if (is.numeric(opt[[key]])) as.numeric(args[i + 1]) else args[i + 1]
-}
+opt <- parse_opts(list(
+    wdir = "/w5home/bmoore/sequencing/MSpurgeon/skin_disease_atlas",
+    conditions = c("healthy", "disease"), rundir = "multi_seed",
+    center = "study", decay = 25, top = 2, fdr = 0.05, `min-size` = 5, `min-overlap` = 3,
+    `coexpr-dir` = "coexpression",
+    `tf-list` = file.path(script_dir(), "..", "resources", "allTFs_hg38.txt"),
+    outdir = ""
+), usage = usage)
+
+wdir <- opt$wdir
+tf_file <- opt$`tf-list`
+if (!nzchar(opt$outdir)) opt$outdir <- file.path(wdir, opt$rundir, "recurrence", "plots")
 run <- if (opt$center == "none") "mr" else paste0("mr_center-", opt$center)
 all_tfs <- readLines(tf_file)
 dir.create(opt$outdir, showWarnings = FALSE, recursive = TRUE)
@@ -126,8 +143,9 @@ plot_match <- function(mt, genes, edges, targets, c1) {
               plot.caption = element_text(size = 8, hjust = 0))
 }
 
-for (cond in c("healthy", "disease")) {
-    stem <- file.path(wdir, "coexpression", run, sprintf("%s_%s_d%03d", cond, run, opt$decay))
+for (cond in opt$conditions) {
+    stem <- file.path(wdir, opt$`coexpr-dir`, run, sprintf("%s_%s_d%03d", cond, run, opt$decay))
+    if (!file.exists(paste0(stem, ".abc"))) stop("no such file: ", paste0(stem, ".abc"), call. = FALSE)
     edges <- read_tsv(paste0(stem, ".abc"), col_names = c("a", "b", "weight"), show_col_types = FALSE)
     c1 <- read_csv(paste0(stem, ".modules.csv"), show_col_types = FALSE) |>
         filter(Size >= opt$`min-size`) |>
@@ -135,7 +153,7 @@ for (cond in c("healthy", "disease")) {
     modules <- setNames(strsplit(c1$Members, " "), c1$module)
     universe <- union(edges$a, edges$b)
 
-    reg <- read_tsv(file.path(wdir, "multi_seed", "recurrence", paste0(cond, "_consensus_regulons_long.tsv")),
+    reg <- read_tsv(file.path(wdir, opt$rundir, "recurrence", paste0(cond, "_consensus_regulons_long.tsv")),
                     show_col_types = FALSE)
     reg <- filter(reg, target != TF)    # pySCENIC lists each TF in its own regulon; count targets only
     regulons <- split(reg$target, reg$TF)
